@@ -2,9 +2,13 @@
 
 Guard for pi that lets a classifier decide whether each `bash` / `powershell`
 tool call is safe. Every shell command goes to a Jev-class decision model
-(TypeSafe System One / `~typesafe/jev-latest`) as two yes/no questions, batched
+(TypeSafe System One / `typesafe/jev-latest`) as two yes/no questions, batched
 into one call — there is no allow list and no block list. The `read`, `edit`,
 and `write` tools are guarded separately by deterministic rules only.
+
+The classifier is called through pi's internal classifier API
+(`ctx.modelRegistry.classify()`), so it runs with the credentials pi already
+has for its providers. There is no configuration of any kind.
 
 ## Install
 
@@ -13,6 +17,9 @@ pi install npm:pi-guard
 ```
 
 Requires Node >= 22.19 (pi's own requirement; the tests use Node type stripping).
+The classifier model needs working TypeSafe credentials in pi (for example
+`TYPESAFE_API_KEY`). Without them nothing can be cleared: every shell command
+lands in review and is denied by default.
 
 ## How it works
 
@@ -22,15 +29,12 @@ by pattern matching: read-only commands (`ls`, `git status`) are scored like any
 other, and a command that looks dangerous (`sudo rm -rf /`) is not refused until
 the classifier says so.
 
-An unreachable classifier is the only thing that skips the model — see
-fail-closed below.
-
 Verdict mapping: `max(p) >= 0.80` → **block**, `>= 0.45` → **review**,
-otherwise **allow**. Thresholds measured on a 54-command battery
-(`test/battery.test.ts` holds the recorded scores).
+otherwise **allow**. Thresholds are the constants in `src/policy.ts`, measured
+on a 54-command battery (`test/battery.test.ts` holds the recorded scores).
 
-Fail-closed throughout: a classifier timeout, HTTP error, or malformed answer
-becomes *review*; after 5 consecutive failures every command is held for review.
+Fail-closed throughout: a classifier error or malformed answer becomes *review*;
+after 5 consecutive failures every command is held for review.
 
 ## File tools
 
@@ -62,55 +66,19 @@ review dialog may show risk lines and percentages.
 When the classifier is unsure, a dialog shows the exact command plus one plain
 line per flagged risk, and offers:
 
-- `a` — approve once
-- `A` — approve all review-tier commands this session
-- `d` / Esc / 120s timeout / no UI available — deny
+- approve once
+- approve all review-tier commands this session
+- deny (also chosen on Esc, after the 120s dialog timeout, or when no UI is
+  available)
 
-## Autonomous mode
-
-Set `GUARD_REVIEW_ACTION=block` to make the review tier deny immediately
-(the default protection posture for unattended runs). `GUARD_REVIEW_ACTION=budget`
-with `GUARD_BUDGET=N` auto-approves the first N review-tier commands per session.
-Nothing reports which commands were blocked, held, or spent budget. The user's
-own `!` commands are never guarded.
-
-## Configuration (environment)
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `GUARD_ENDPOINT` | *(empty)* | Classifier HTTP endpoint. Without it nothing can be cleared: every shell command lands in review and is denied by default. |
-| `GUARD_API_KEY` | *(empty)* | Sent as `Authorization: Bearer …` |
-| `GUARD_MODEL` | `~typesafe/jev-latest` | Model id sent to the endpoint |
-| `GUARD_REVIEW_ACTION` | `confirm` | `confirm` \| `block` \| `budget`; invalid values fail closed to `block` |
-| `GUARD_BUDGET` | `0` | Review-tier auto-approvals per session (`budget` mode) |
-| `GUARD_TIMEOUT_MS` | `120000` | Dialog timeout (deny on expiry) and per-classifier-call timeout |
-| `GUARD_BLOCK_THRESHOLD` | `0.8` | `max(p)` at which a command is blocked |
-| `GUARD_REVIEW_THRESHOLD` | `0.45` | `max(p)` at which a command is held for review |
-
-## Transport contract
-
-`POST GUARD_ENDPOINT` with JSON:
-
-```json
-{ "model": "…", "state": { "shell": "bash", "command": "…", "working_directory": "…", "policy": "…" },
-  "questions": { "outside_change": { "type": "bool", "…": "…" }, "secret_access": { "…": "…" } } }
-```
-
-Both answer shapes are accepted and normalized:
-
-```json
-{ "answers": { "outside_change": { "probability": 0.7 }, "secret_access": { "probability": 0.1 } } }
-{ "nouls":   { "outside_change": { "noul": 0.7 },       "secret_access": { "noul": 0.1 } } }
-```
-
-Numbers must be finite probabilities in `[0, 1]`; anything else is a failed
-call and fails closed. TypeSafe System One, OpenRouter's Decisions API, or a
-small adapter can all serve this contract (see `src/classifier.ts`).
+The user's own `!` commands are never guarded. Nothing reports which commands
+were blocked or held.
 
 ## Limitations and privacy
 
-- The command text is sent to the classifier; obvious secret-looking literals
-  (keys, tokens, passwords) are redacted first. Set `GUARD_ENDPOINT` accordingly.
+- The command text is sent to the classifier through pi's own provider
+  credentials; obvious secret-looking literals (keys, tokens, passwords) are
+  redacted first.
 - What a running program does after it starts is invisible to the guard; only
   the command line is judged. That is why `review` is a real tier, not a formality.
 - Shadowing (a `rm` you wrote earlier in `./build/` on `PATH`) cannot be seen.

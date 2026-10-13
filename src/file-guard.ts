@@ -1,7 +1,6 @@
 // Deterministic guards for pi's file tools: secret-named reads and writes outside the working directory.
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { readlink, realpath } from "node:fs/promises";
-import { isSecretPath } from "./rules.ts";
 import { classifyPath } from "./scope.ts";
 
 export const READ_BLOCK_MESSAGE =
@@ -11,7 +10,24 @@ export const WRITE_BLOCK_MESSAGE =
   "Forbidden: writes outside the working directory are not allowed. " +
   "Only write paths under the current working directory.";
 
-// Key and certificate-store formats; rules.ts leaves these to the classifier, which this guard does not use.
+// Secret-material file names: key files, credential stores, dotfiles like .env/.netrc.
+const SECRET_PATH_RE = [
+  /(^|[/\\])\.ssh([/\\]|$)/,
+  /(^|[/\\])id_(rsa|dsa|ecdsa|ed25519)/,
+  /\.gnupg/i,
+  /\.aws[/\\]credentials/i,
+  /(^|[/\\])\.env$/,
+  /(^|[/\\])\.netrc$/i,
+  /application_default_credentials\.json/i,
+  /\.(npmrc|pypirc|pgpass)$/i,
+];
+
+/** Whether a path name unambiguously names secret material (key files, credential stores). */
+function isSecretPath(arg: string): boolean {
+  return SECRET_PATH_RE.some((re) => re.test(arg));
+}
+
+// Key and certificate-store formats; the path regexes above leave these to SECRET_EXTENSION_RE.
 const SECRET_EXTENSION_RE = /\.(pem|key|pfx|p12|ppk)$/i;
 
 export function isSecretFile(path: string): boolean {

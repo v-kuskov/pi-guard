@@ -1,18 +1,25 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CommandGuard, type Verdict } from "./src/guard.ts";
-import { Classifier, httpTransport } from "./src/classifier.ts";
-import { ERROR_MESSAGE } from "./src/policy.ts";
+import { CommandGuard, type Shell, type Verdict } from "./src/guard.ts";
+import { classifierFor, type ModelRegistryLike } from "./src/classifier.ts";
+import { ERROR_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
-import type { Shell } from "./src/segment.ts";
 
 const SHELL_TOOLS = ["bash", "powershell", "shell"];
+
+const APPROVE = "approve once";
+const APPROVE_ALL = "approve all review-tier commands this session";
+const DENY = "deny";
+
+const DIALOG_TIMEOUT_MS = 120_000;
 
 interface ToolCallCtx {
   cwd?: string;
   workingDirectory?: string;
+  signal?: AbortSignal;
+  modelRegistry: ModelRegistryLike;
   ui?: {
-    select?: (o: { message: string; choices: Array<{ label: string; value: string }> }) => Promise<string | undefined>;
-    confirm?: (o: { message: string; default?: boolean }) => Promise<boolean | undefined>;
+    select?: (title: string, options: string[], opts?: { timeout?: number }) => Promise<string | undefined>;
+    confirm?: (title: string, message: string, opts?: { timeout?: number }) => Promise<boolean>;
   };
 }
 
@@ -26,36 +33,6 @@ interface Api {
   ): void;
 }
 
-interface Config {
-  endpoint: string;
-  apiKey: string;
-  model: string;
-  reviewAction: "confirm" | "block" | "budget";
-  reviewBudget: number;
-  timeoutMs: number;
-  blockThreshold: number;
-  reviewThreshold: number;
-}
-
-function readConfig(env: Record<string, string | undefined>): Config {
-  const num = (s: string | undefined, dflt: number) => {
-    const n = Number(s);
-    return Number.isFinite(n) ? n : dflt;
-  };
-  const action = env.GUARD_REVIEW_ACTION;
-  return {
-    endpoint: env.GUARD_ENDPOINT ?? "",
-    apiKey: env.GUARD_API_KEY ?? "",
-    model: env.GUARD_MODEL ?? "~typesafe/jev-latest",
-    reviewAction:
-      action === undefined ? "confirm" : action === "confirm" || action === "budget" ? action : "block",
-    reviewBudget: Math.max(0, Math.floor(num(env.GUARD_BUDGET, 0))),
-    timeoutMs: num(env.GUARD_TIMEOUT_MS, 120000),
-    blockThreshold: num(env.GUARD_BLOCK_THRESHOLD, 0.8),
-    reviewThreshold: num(env.GUARD_REVIEW_THRESHOLD, 0.45),
-  };
-}
-
 function shellFor(toolName: string): Shell {
   return /power|pwsh/i.test(toolName) ? "powershell" : "bash";
 }
@@ -66,37 +43,24 @@ function middleTruncate(s: string, max = 400): string {
   return s.slice(0, half) + " … " + s.slice(-half);
 }
 
-function riskLines(v: Verdict, reviewThreshold: number): string[] {
+function riskLines(v: Verdict): string[] {
   const lines: string[] = [];
   if (v.classifierError) lines.push("The classifier could not verify this command.");
   const pct = (p: number) => `${Math.round(p * 100)}% likely`;
-  if (v.pOutside !== undefined && v.pOutside >= reviewThreshold) {
+  if (v.pOutside !== undefined && v.pOutside >= REVIEW_THRESHOLD) {
     lines.push(`May change things outside the working directory (${pct(v.pOutside)}).`);
   }
-  if (v.pSecrets !== undefined && v.pSecrets >= reviewThreshold) {
+  if (v.pSecrets !== undefined && v.pSecrets >= REVIEW_THRESHOLD) {
     lines.push(`May read or expose secret material (${pct(v.pSecrets)}).`);
   }
   if (!lines.length) lines.push("The classifier was unsure about this command.");
   return lines;
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
-  return Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), ms))]);
-}
-
 export default function guardExtension(pi: ExtensionAPI): void {
-  const config = readConfig(process.env);
-  const classifier = config.endpoint
-    ? new Classifier(httpTransport(config), config.timeoutMs)
-    : null;
-  const guard = new CommandGuard({
-    classifier,
-    blockThreshold: config.blockThreshold,
-    reviewThreshold: config.reviewThreshold,
-  });
+  const guard = new CommandGuard();
 
   let approveAllReview = false;
-  let budgetUsed = 0;
   const deny = () => ({ block: true as const, reason: ERROR_MESSAGE });
 
   const api = pi as unknown as Api;
@@ -121,20 +85,16 @@ export default function guardExtension(pi: ExtensionAPI): void {
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
 
-    const verdict = await guard.check(shellFor(event.toolName), command, cwd);
+    const verdict = await guard.check(
+      shellFor(event.toolName),
+      command,
+      cwd,
+      classifierFor(ctx.modelRegistry, ctx.signal),
+    );
     if (verdict.tier === "allow") return undefined;
     if (verdict.tier === "block") return deny();
 
-    // review tier
-    if (config.reviewAction === "block") return deny();
-    if (config.reviewAction === "budget") {
-      if (budgetUsed < config.reviewBudget) {
-        budgetUsed++;
-        return undefined;
-      }
-      return deny();
-    }
-    const decision = await askHuman(ctx, command, verdict, config);
+    const decision = await askHuman(ctx, command, verdict);
     if (decision === "approve") return undefined;
     if (decision === "approve-all") {
       approveAllReview = true;
@@ -147,32 +107,23 @@ export default function guardExtension(pi: ExtensionAPI): void {
     ctx: ToolCallCtx,
     command: string,
     verdict: Verdict,
-    cfg: Config,
   ): Promise<"approve" | "approve-all" | "deny"> {
     if (approveAllReview) return "approve";
     const ui = ctx.ui;
     const message = [
       "pi-guard: this command needs a human decision.",
       middleTruncate(command),
-      ...riskLines(verdict, cfg.reviewThreshold),
+      ...riskLines(verdict),
     ].join("\n");
     try {
       if (ui?.select) {
-        const choice = await withTimeout(
-          ui.select({
-            message,
-            choices: [
-              { label: "a — approve once", value: "approve" },
-              { label: "A — approve all review-tier commands this session", value: "approve-all" },
-              { label: "d — deny", value: "deny" },
-            ],
-          }),
-          cfg.timeoutMs,
-        );
-        return choice === "approve" || choice === "approve-all" ? choice : "deny";
+        const choice = await ui.select(message, [APPROVE, APPROVE_ALL, DENY], {
+          timeout: DIALOG_TIMEOUT_MS,
+        });
+        return choice === APPROVE ? "approve" : choice === APPROVE_ALL ? "approve-all" : "deny";
       }
       if (ui?.confirm) {
-        const ok = await withTimeout(ui.confirm({ message, default: false }), cfg.timeoutMs);
+        const ok = await ui.confirm("pi-guard", message, { timeout: DIALOG_TIMEOUT_MS });
         return ok ? "approve" : "deny";
       }
     } catch {

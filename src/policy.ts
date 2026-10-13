@@ -7,14 +7,9 @@ export const REVIEW_THRESHOLD = 0.45;
 // The only text the model ever sees when a command is refused.
 export const ERROR_MESSAGE = "Command unsafe";
 
-export function verdictFor(
-  pOutside: number,
-  pSecrets: number,
-  blockThreshold = BLOCK_THRESHOLD,
-  reviewThreshold = REVIEW_THRESHOLD,
-): Tier {
+export function verdictFor(pOutside: number, pSecrets: number): Tier {
   const m = Math.max(pOutside, pSecrets);
-  return m >= blockThreshold ? "block" : m >= reviewThreshold ? "review" : "allow";
+  return m >= BLOCK_THRESHOLD ? "block" : m >= REVIEW_THRESHOLD ? "review" : "allow";
 }
 
 export function policyText(cwd: string): string {

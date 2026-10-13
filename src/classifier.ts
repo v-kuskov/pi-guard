@@ -1,7 +1,18 @@
+import type { ClassifyFn, Shell } from "./guard.ts";
 import { QUESTIONS, policyText } from "./policy.ts";
 
-export interface Transport {
-  classify(state: Record<string, unknown>, questions: Record<string, unknown>): Promise<unknown>;
+/** The model judged by: TypeSafe System One (Jev), reached through pi's model catalog. */
+const CLASSIFIER_PROVIDER = "typesafe";
+const CLASSIFIER_MODEL = "jev-latest";
+
+/** The slice of pi's model registry the classifier needs. */
+export interface ModelRegistryLike {
+  findOfType(type: "classifier", provider: string, modelId: string): unknown;
+  classify(
+    model: unknown,
+    context: { state: Record<string, unknown>; questions: Record<string, unknown> },
+    options?: { signal?: AbortSignal },
+  ): Promise<unknown>;
 }
 
 /** Mask key- and token-shaped literals before anything leaves the machine. */
@@ -25,73 +36,35 @@ export function buildState(shell: string, command: string, cwd: string): Record<
   };
 }
 
-function pickProbability(raw: unknown, name: string): number | null {
-  const rec = raw as Record<string, any> | null;
-  if (!rec || typeof rec !== "object") return null;
-  for (const holder of [rec.answers?.[name], rec.nouls?.[name], rec[name]]) {
-    if (typeof holder === "number") return holder;
-    if (holder && typeof holder === "object") {
-      for (const key of ["probability", "noul", "value"]) {
-        if (typeof holder[key] === "number") return holder[key];
-      }
-    }
-  }
-  return null;
-}
-
-/** Normalize known answer shapes; anything else is a failed call. */
-export function parseScores(raw: unknown): { pOutside: number; pSecrets: number } {
-  const pOutside = pickProbability(raw, "outside_change");
-  const pSecrets = pickProbability(raw, "secret_access");
-  for (const v of [pOutside, pSecrets]) {
-    if (v === null || !Number.isFinite(v) || v < 0 || v > 1) {
-      throw new Error("classifier returned no valid probabilities");
-    }
-  }
-  return { pOutside: pOutside as number, pSecrets: pSecrets as number };
-}
-
-export function httpTransport(opts: {
-  endpoint: string;
-  apiKey: string;
-  model: string;
-}): Transport {
-  return {
-    async classify(state, questions) {
-      const res = await fetch(opts.endpoint, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}),
-        },
-        body: JSON.stringify({ model: opts.model, state, questions }),
-      });
-      if (!res.ok) throw new Error(`classifier http ${res.status}`);
-      return res.json();
-    },
+/** Pull both probabilities out of the classifier report; anything else is a failed call. */
+export function scoresFromReport(raw: unknown): { pOutside: number; pSecrets: number } {
+  const answers = (raw as { answers?: Record<string, unknown> } | null)?.answers;
+  const pick = (name: string): number | null => {
+    const holder = answers?.[name] as { probability?: unknown } | undefined;
+    const v = holder?.probability;
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null;
   };
+  const pOutside = pick("outside_change");
+  const pSecrets = pick("secret_access");
+  if (pOutside === null || pSecrets === null) {
+    throw new Error("classifier returned no valid probabilities");
+  }
+  return { pOutside, pSecrets };
 }
 
-export class Classifier {
-  private transport: Transport;
-  private timeoutMs: number;
-
-  constructor(transport: Transport, timeoutMs = 30000) {
-    this.transport = transport;
-    this.timeoutMs = timeoutMs;
-  }
-
-  async scores(shell: string, command: string, cwd: string): Promise<{ pOutside: number; pSecrets: number }> {
-    const state = buildState(shell, command, cwd);
-    const call = this.transport.classify(state, QUESTIONS as unknown as Record<string, unknown>);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("classifier timeout")), this.timeoutMs);
-    });
-    try {
-      return parseScores(await Promise.race([call, timeout]));
-    } finally {
-      clearTimeout(timer);
+/** A ClassifyFn that passes the command to the internal classifier API and reads its report. */
+export function classifierFor(registry: ModelRegistryLike, signal?: AbortSignal): ClassifyFn {
+  return async (shell: Shell, command: string, cwd: string) => {
+    const model = registry.findOfType("classifier", CLASSIFIER_PROVIDER, CLASSIFIER_MODEL);
+    if (!model) throw new Error("no classifier model available");
+    const report = (await registry.classify(
+      model,
+      { state: buildState(shell, command, cwd), questions: QUESTIONS as unknown as Record<string, unknown> },
+      signal ? { signal } : undefined,
+    )) as { stopReason?: string; errorMessage?: string };
+    if (report?.stopReason !== "stop") {
+      throw new Error(report?.errorMessage || `classifier failed (${report?.stopReason ?? "no result"})`);
     }
-  }
+    return scoresFromReport(report);
+  };
 }

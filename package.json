@@ -9,8 +9,7 @@
     "extensions": ["index.ts"]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "@earendil-works/pi-coding-agent": "*"
   },
   "files": ["index.ts", "src/", "README.md", "LICENSE"],
   "scripts": {
