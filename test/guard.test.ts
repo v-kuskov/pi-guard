@@ -27,6 +27,20 @@ test("mapping follows the tested thresholds", () => {
   assert.equal(verdictFor(0.9, 0.1, 0.95), "review", "thresholds are configurable");
 });
 
+test("every command reaches the classifier, whatever it looks like", async () => {
+  const seen: string[] = [];
+  const counting: Transport = {
+    async classify(state) {
+      seen.push((state as { command: string }).command);
+      return { answers: { outside_change: { probability: 0.1 }, secret_access: { probability: 0.1 } } };
+    },
+  };
+  const guard = new CommandGuard({ classifier: new Classifier(counting) });
+  await guard.check("bash", "ls -la src/", CWD);
+  await guard.check("bash", "sudo rm -rf /", CWD);
+  assert.deepEqual(seen, ["ls -la src/", "sudo rm -rf /"]);
+});
+
 test("guard maps classifier scores to tiers", async () => {
   const guard = new CommandGuard({ classifier: new Classifier(transportWith(0.9, 0.1)) });
   assert.equal((await guard.check("bash", "./run.sh", CWD)).tier, "block");
@@ -66,11 +80,11 @@ test("malformed answers are a failure, not a guess", async () => {
   );
 });
 
-test("without a classifier only the rules decide, and everything else is review", async () => {
+test("without a classifier nothing can be cleared, so everything is review", async () => {
   const guard = new CommandGuard({ classifier: null });
-  assert.equal((await guard.check("bash", "ls -la src/", CWD)).tier, "allow");
+  assert.equal((await guard.check("bash", "ls -la src/", CWD)).tier, "review");
   assert.equal((await guard.check("bash", "./run.sh", CWD)).tier, "review");
-  assert.equal((await guard.check("bash", "sudo rm -rf /", CWD)).tier, "block");
+  assert.equal((await guard.check("bash", "sudo rm -rf /", CWD)).tier, "review");
 });
 
 test("verdicts are cached per cwd, shell, and command", async () => {

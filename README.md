@@ -1,9 +1,10 @@
 # pi-guard
 
 Guard for pi that lets a classifier decide whether each `bash` / `powershell`
-tool call is safe. Deterministic rules handle the obvious cases; anything else
-goes to a Jev-class decision model (TypeSafe System One / `~typesafe/jev-latest`)
-as two yes/no questions, batched into one call.
+tool call is safe. Every shell command goes to a Jev-class decision model
+(TypeSafe System One / `~typesafe/jev-latest`) as two yes/no questions, batched
+into one call — there is no allow list and no block list. The `read`, `edit`,
+and `write` tools are guarded separately by deterministic rules only.
 
 ## Install
 
@@ -15,32 +16,21 @@ Requires Node >= 22.19 (pi's own requirement; the tests use Node type stripping)
 
 ## How it works
 
-For every `bash` / `powershell` tool call the model makes:
+For every `bash` / `powershell` tool call the model makes, the command text is
+sent to the classifier as it was written. Nothing in the command path is decided
+by pattern matching: read-only commands (`ls`, `git status`) are scored like any
+other, and a command that looks dangerous (`sudo rm -rf /`) is not refused until
+the classifier says so.
 
-1. **Split** the command into the leaf commands that actually run — through
-   pipes, `&&` / `||`, `$( )`, backticks, `bash -c` / `powershell -Command`,
-   script blocks. Redirect targets are collected. Anything that cannot be
-   analyzed (base64 payloads, `-EncodedCommand`, dynamic `eval`) is refused.
-2. **Rules** refuse, without calling the model, only what the command structure
-   shows: software installs/updates/removals (package-manager subcommands),
-   writes outside the working directory (including registry and `git config
-   --global`), privilege escalation, network-fetched code execution,
-   `Invoke-Expression`, and direct reads of unambiguous secret material (key
-   files, `~/.ssh`, `.gnupg`, `Env:` dumps, password stores). Name-based guesses
-   (`password` as an argument, `credentials.csv`, `.env.example`) are **not**
-   refused here — they go to the classifier, which makes the final call.
-   Trivially read-only commands are allowed immediately.
-3. **Classifier**: the remaining commands are judged by two calibrated
-   probabilities in a single call — *does this change anything outside the
-   working directory / install software / escalate / fetch code?* and *does the
-   command itself expose secret material as data?*
+An unreachable classifier is the only thing that skips the model — see
+fail-closed below.
 
 Verdict mapping: `max(p) >= 0.80` → **block**, `>= 0.45` → **review**,
 otherwise **allow**. Thresholds measured on a 54-command battery
 (`test/battery.test.ts` holds the recorded scores).
 
 Fail-closed throughout: a classifier timeout, HTTP error, or malformed answer
-becomes *review*; after 5 consecutive failures only the rules decide.
+becomes *review*; after 5 consecutive failures every command is held for review.
 
 ## File tools
 
@@ -87,7 +77,7 @@ they are listed in the run summary. The user's own `!` commands are never guarde
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GUARD_ENDPOINT` | *(empty)* | Classifier HTTP endpoint. Without it only rules run; anything the rules cannot clear is denied. |
+| `GUARD_ENDPOINT` | *(empty)* | Classifier HTTP endpoint. Without it nothing can be cleared: every shell command lands in review and is denied by default. |
 | `GUARD_API_KEY` | *(empty)* | Sent as `Authorization: Bearer …` |
 | `GUARD_MODEL` | `~typesafe/jev-latest` | Model id sent to the endpoint |
 | `GUARD_REVIEW_ACTION` | `confirm` | `confirm` \| `block` \| `budget`; invalid values fail closed to `block` |

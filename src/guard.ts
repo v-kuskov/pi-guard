@@ -1,5 +1,4 @@
 import type { Shell } from "./segment.ts";
-import { hardBlockHits, isFastAllow } from "./rules.ts";
 import { verdictFor, type Tier } from "./policy.ts";
 import type { Classifier } from "./classifier.ts";
 
@@ -7,7 +6,6 @@ export interface Verdict {
   tier: Tier;
   pOutside?: number;
   pSecrets?: number;
-  ruleHits: string[];
   classifierError?: string;
 }
 
@@ -18,7 +16,7 @@ export interface GuardOptions {
   maxConsecutiveFailures?: number;
 }
 
-/** Rules first, then one classifier call; every unknown end state is review. */
+/** Every command is judged by the classifier; every unknown end state is review. */
 export class CommandGuard {
   private opts: GuardOptions;
   private cache = new Map<string, Verdict>();
@@ -38,16 +36,11 @@ export class CommandGuard {
   }
 
   private async uncached(shell: Shell, command: string, cwd: string): Promise<Verdict> {
-    const ruleHits = hardBlockHits(command, shell, cwd);
-    if (ruleHits.length) return { tier: "block", ruleHits };
-    if (isFastAllow(command, shell)) return { tier: "allow", ruleHits: [] };
-
     const { classifier } = this.opts;
     const maxFailures = this.opts.maxConsecutiveFailures ?? 5;
     if (!classifier || this.consecutiveFailures >= maxFailures) {
       return {
         tier: "review",
-        ruleHits: [],
         classifierError: classifier ? "classifier disabled after repeated failures" : "no classifier configured",
       };
     }
@@ -58,13 +51,11 @@ export class CommandGuard {
         tier: verdictFor(pOutside, pSecrets, this.opts.blockThreshold, this.opts.reviewThreshold),
         pOutside,
         pSecrets,
-        ruleHits: [],
       };
     } catch (err) {
       this.consecutiveFailures++;
       return {
         tier: "review",
-        ruleHits: [],
         classifierError: err instanceof Error ? err.message : "classifier failure",
       };
     }
