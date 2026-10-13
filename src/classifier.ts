@@ -84,10 +84,14 @@ export class Classifier {
   async scores(shell: string, command: string, cwd: string): Promise<{ pOutside: number; pSecrets: number }> {
     const state = buildState(shell, command, cwd);
     const call = this.transport.classify(state, QUESTIONS as unknown as Record<string, unknown>);
-    const raw = await Promise.race([
-      call,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("classifier timeout")), this.timeoutMs)),
-    ]);
-    return parseScores(raw);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("classifier timeout")), this.timeoutMs);
+    });
+    try {
+      return parseScores(await Promise.race([call, timeout]));
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
