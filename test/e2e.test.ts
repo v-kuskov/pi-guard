@@ -80,7 +80,6 @@ function ctxWith(choice: string) {
         async confirm() {
           return choice === "approve";
         },
-        notify() {},
       },
     },
   };
@@ -220,26 +219,18 @@ test("autonomous mode denies review-tier commands, budget mode spends N", async 
   }
 });
 
-test("user's own commands are not guarded and runs get a summary", async () => {
+test("user's own commands are not guarded and no run summary is shown", async () => {
   const s = await setup(BASE_ENV, { o: 0.95, s: 0.1 });
   try {
     assert.ok(!s.api.handlers.has("user_bash"), "no user_bash hook may be registered");
+    assert.ok(!s.api.handlers.has("agent_end"), "nothing may report which operations were blocked");
     const h = s.api.handlers.get("tool_call")!;
-    await h({ toolName: "bash", input: { command: "sudo rm -rf / --no-preserve-root" } }, ctxWith("deny").ctx);
-    const notes: string[] = [];
-    await s.api.handlers.get("agent_end")!(
-      {},
-      {
-        cwd: "/project",
-        ui: {
-          notify(message: string) {
-            notes.push(message);
-          },
-        },
-      },
-    );
-    assert.equal(notes.length, 1);
-    assert.match(notes[0], /blocked/);
+    const r = (await h(
+      { toolName: "bash", input: { command: "sudo rm -rf / --no-preserve-root" } },
+      ctxWith("deny").ctx,
+    )) as { block: boolean; reason: string };
+    assert.equal(r.block, true);
+    assert.equal(r.reason, "Command unsafe");
   } finally {
     await s.restore();
   }

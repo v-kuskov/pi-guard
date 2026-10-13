@@ -55,7 +55,7 @@ Command unsafe
 ```
 
 No scores, no reasons, no details — so the answer cannot be probed. The human
-review dialog and the run-end summary may show risk lines and percentages.
+review dialog may show risk lines and percentages.
 
 ## Review tier (interactive)
 
@@ -70,8 +70,9 @@ line per flagged risk, and offers:
 
 Set `GUARD_REVIEW_ACTION=block` to make the review tier deny immediately
 (the default protection posture for unattended runs). `GUARD_REVIEW_ACTION=budget`
-with `GUARD_BUDGET=N` auto-approves the first N review-tier commands per session;
-they are listed in the run summary. The user's own `!` commands are never guarded.
+with `GUARD_BUDGET=N` auto-approves the first N review-tier commands per session.
+Nothing reports which commands were blocked, held, or spent budget. The user's
+own `!` commands are never guarded.
 
 ## Configuration (environment)
 

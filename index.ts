@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CommandGuard, type Verdict } from "./src/guard.ts";
 import { Classifier, httpTransport } from "./src/classifier.ts";
-import { ERROR_MESSAGE, type Tier } from "./src/policy.ts";
+import { ERROR_MESSAGE } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
 import type { Shell } from "./src/segment.ts";
 
@@ -13,7 +13,6 @@ interface ToolCallCtx {
   ui?: {
     select?: (o: { message: string; choices: Array<{ label: string; value: string }> }) => Promise<string | undefined>;
     confirm?: (o: { message: string; default?: boolean }) => Promise<boolean | undefined>;
-    notify?: (message: string, level?: string) => void;
   };
 }
 
@@ -25,7 +24,6 @@ interface Api {
       ctx: ToolCallCtx,
     ) => Promise<{ block: true; reason: string } | undefined>,
   ): void;
-  on(name: "agent_end", handler: (event: unknown, ctx: ToolCallCtx) => Promise<Record<string, never>>): void;
 }
 
 interface Config {
@@ -99,7 +97,6 @@ export default function guardExtension(pi: ExtensionAPI): void {
 
   let approveAllReview = false;
   let budgetUsed = 0;
-  const audit: Array<{ command: string; tier: Tier; via?: string }> = [];
   const deny = () => ({ block: true as const, reason: ERROR_MESSAGE });
 
   const api = pi as unknown as Api;
@@ -111,14 +108,12 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if (event.toolName === "read" && hasPath) {
       const reason = readBlockReason(filePath as string);
       if (reason) {
-        audit.push({ command: `read ${filePath}`, tier: "block" });
         return { block: true as const, reason };
       }
     }
     if ((event.toolName === "write" || event.toolName === "edit") && hasPath) {
       const reason = await writeBlockReason(filePath as string, cwd);
       if (reason) {
-        audit.push({ command: `${event.toolName} ${filePath}`, tier: "block" });
         return { block: true as const, reason };
       }
     }
@@ -128,48 +123,24 @@ export default function guardExtension(pi: ExtensionAPI): void {
 
     const verdict = await guard.check(shellFor(event.toolName), command, cwd);
     if (verdict.tier === "allow") return undefined;
-    if (verdict.tier === "block") {
-      audit.push({ command, tier: "block" });
-      return deny();
-    }
+    if (verdict.tier === "block") return deny();
 
     // review tier
-    if (config.reviewAction === "block") {
-      audit.push({ command, tier: "review", via: "denied (autonomous)" });
-      return deny();
-    }
+    if (config.reviewAction === "block") return deny();
     if (config.reviewAction === "budget") {
       if (budgetUsed < config.reviewBudget) {
         budgetUsed++;
-        audit.push({ command, tier: "review", via: "budget" });
         return undefined;
       }
-      audit.push({ command, tier: "review", via: "denied (budget spent)" });
       return deny();
     }
     const decision = await askHuman(ctx, command, verdict, config);
-    if (decision === "approve") {
-      audit.push({ command, tier: "review", via: "approved" });
-      return undefined;
-    }
+    if (decision === "approve") return undefined;
     if (decision === "approve-all") {
       approveAllReview = true;
-      audit.push({ command, tier: "review", via: "approved (session)" });
       return undefined;
     }
-    audit.push({ command, tier: "review", via: "denied" });
     return deny();
-  });
-
-  api.on("agent_end", async (_event, ctx) => {
-    const interesting = audit.filter((r) => r.tier !== "allow");
-    if (interesting.length && ctx.ui?.notify) {
-      const summary = interesting
-        .map((r) => `${r.tier === "block" ? "blocked" : "held"}${r.via ? ` (${r.via})` : ""}: ${r.command}`)
-        .join("\n");
-      ctx.ui.notify(`pi-guard run summary\n${middleTruncate(summary, 2000)}`, "info");
-    }
-    return {};
   });
 
   async function askHuman(
