@@ -1,0 +1,22 @@
+{
+  "name": "pi-guard",
+  "version": "0.1.0",
+  "description": "Classifier-backed guard that allows only safe bash/powershell tool calls in pi",
+  "type": "module",
+  "keywords": ["pi-package", "guard", "security", "classifier"],
+  "license": "MIT",
+  "pi": {
+    "extensions": ["index.ts"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "files": ["index.ts", "src/", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node --test --experimental-strip-types \"test/*.test.ts\""
+  },
+  "engines": {
+    "node": ">=22.19"
+  }
+}
