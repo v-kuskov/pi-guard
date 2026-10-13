@@ -2,7 +2,7 @@ import { verdictFor, type Tier } from "./policy.ts";
 
 export type Shell = "bash" | "powershell";
 
-/** Scores the classifier report for one command: probability of each danger question. */
+/** Scores the classifier report for one command: normalized danger (0..1) per question. */
 export type ClassifyFn = (
   shell: Shell,
   command: string,

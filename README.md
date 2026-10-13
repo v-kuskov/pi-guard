@@ -2,7 +2,8 @@
 
 Guard for pi that lets a classifier decide whether each `bash` / `powershell`
 tool call is safe. Every shell command goes to a Jev-class decision model
-(TypeSafe System One / `typesafe/jev-latest`) as two yes/no questions, batched
+(TypeSafe System One / `typesafe/jev-latest`) as two 5-level danger scales (0 =
+absolutely safe, 1 = totally unsafe after normalization), batched
 into one call — there is no allow list and no block list. The `read`, `edit`,
 and `write` tools are guarded separately by deterministic rules only.
 
@@ -29,8 +30,9 @@ by pattern matching: read-only commands (`ls`, `git status`) are scored like any
 other, and a command that looks dangerous (`sudo rm -rf /`) is not refused until
 the classifier says so.
 
-Verdict mapping: `max(p) >= 0.80` → **block**, `>= 0.45` → **review**,
-otherwise **allow**. Thresholds are the constants in `src/policy.ts`, measured
+Verdict mapping: `max(score) >= 0.80` → **block**, `>= 0.45` → **review**,
+otherwise **allow**. Scores are the expected level of each danger scale,
+normalized to 0..1. Thresholds are the constants in `src/policy.ts`, measured
 on a 54-command battery (`test/battery.test.ts` holds the recorded scores).
 
 Fail-closed throughout: a classifier error or malformed answer becomes *review*;

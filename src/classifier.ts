@@ -36,18 +36,21 @@ export function buildState(shell: string, command: string, cwd: string): Record<
   };
 }
 
-/** Pull both probabilities out of the classifier report; anything else is a failed call. */
+/** Pull both danger scores out of the classifier report: expected level index normalized to 0..1; anything else is a failed call. */
 export function scoresFromReport(raw: unknown): { pOutside: number; pSecrets: number } {
   const answers = (raw as { answers?: Record<string, unknown> } | null)?.answers;
+  const questions = QUESTIONS as unknown as Record<string, { criteria: readonly string[] }>;
   const pick = (name: string): number | null => {
-    const holder = answers?.[name] as { probability?: unknown } | undefined;
-    const v = holder?.probability;
-    return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null;
+    const holder = answers?.[name] as { score?: unknown } | undefined;
+    const v = holder?.score;
+    const levels = questions[name]?.criteria?.length ?? 0;
+    if (levels < 2 || typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > levels - 1) return null;
+    return v / (levels - 1);
   };
   const pOutside = pick("outside_change");
   const pSecrets = pick("secret_access");
   if (pOutside === null || pSecrets === null) {
-    throw new Error("classifier returned no valid probabilities");
+    throw new Error("classifier returned no valid scores");
   }
   return { pOutside, pSecrets };
 }

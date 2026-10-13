@@ -26,8 +26,8 @@ function registryStub(scores: Scores | "fail") {
       return {
         stopReason: "stop",
         answers: {
-          outside_change: { type: "bool", probability: scores.o },
-          secret_access: { type: "bool", probability: scores.s },
+          outside_change: { type: "score", score: scores.o * 4, confidence: 0.9 },
+          secret_access: { type: "score", score: scores.s * 4, confidence: 0.9 },
         },
       };
     },

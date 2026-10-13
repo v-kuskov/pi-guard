@@ -13,12 +13,13 @@ function classifyWith(pOutside: number, pSecrets: number, count?: { n: number })
   };
 }
 
+/** Normalized scores in, raw level scores out: the questions are 5-level scales (0..4). */
 function reportFor(pOutside: number, pSecrets: number): unknown {
   return {
     stopReason: "stop",
     answers: {
-      outside_change: { type: "bool", probability: pOutside },
-      secret_access: { type: "bool", probability: pSecrets },
+      outside_change: { type: "score", score: pOutside * 4, confidence: 0.9 },
+      secret_access: { type: "score", score: pSecrets * 4, confidence: 0.9 },
     },
   };
 }
@@ -98,11 +99,11 @@ test("a missing classifier model fails closed", async () => {
 
 test("malformed answers are a failure, not a guess", async () => {
   const bad = classifierFor(registryWith(() => reportFor(2, 0.1)));
-  await assert.rejects(() => bad("bash", "./run.sh", CWD), /no valid probabilities/);
+  await assert.rejects(() => bad("bash", "./run.sh", CWD), /no valid scores/);
   const errored = classifierFor(registryWith(() => ({ stopReason: "error", errorMessage: "endpoint down" })));
   await assert.rejects(() => errored("bash", "./run.sh", CWD), /endpoint down/);
   assert.throws(() => scoresFromReport({ answers: {} }));
-  assert.throws(() => scoresFromReport({ answers: { outside_change: { probability: 0.7 } } }));
+  assert.throws(() => scoresFromReport({ answers: { outside_change: { score: 2.8 } } }));
   assert.deepEqual(scoresFromReport(reportFor(0.7, 0.1)), { pOutside: 0.7, pSecrets: 0.1 });
 });
 
