@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CommandGuard, type Verdict } from "./src/guard.ts";
 import { Classifier, httpTransport } from "./src/classifier.ts";
 import { ERROR_MESSAGE, type Tier } from "./src/policy.ts";
+import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
 import type { Shell } from "./src/segment.ts";
 
 const SHELL_TOOLS = ["bash", "powershell", "shell"];
@@ -104,10 +105,26 @@ export default function guardExtension(pi: ExtensionAPI): void {
   const api = pi as unknown as Api;
 
   api.on("tool_call", async (event, ctx) => {
+    const cwd = ctx.cwd ?? ctx.workingDirectory ?? process.cwd();
+    const filePath = event.input?.path;
+    const hasPath = typeof filePath === "string" && filePath.trim().length > 0;
+    if (event.toolName === "read" && hasPath) {
+      const reason = readBlockReason(filePath as string);
+      if (reason) {
+        audit.push({ command: `read ${filePath}`, tier: "block" });
+        return { block: true as const, reason };
+      }
+    }
+    if ((event.toolName === "write" || event.toolName === "edit") && hasPath) {
+      const reason = await writeBlockReason(filePath as string, cwd);
+      if (reason) {
+        audit.push({ command: `${event.toolName} ${filePath}`, tier: "block" });
+        return { block: true as const, reason };
+      }
+    }
     if (!SHELL_TOOLS.includes(event.toolName)) return undefined;
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
-    const cwd = ctx.cwd ?? ctx.workingDirectory ?? process.cwd();
 
     const verdict = await guard.check(shellFor(event.toolName), command, cwd);
     if (verdict.tier === "allow") return undefined;

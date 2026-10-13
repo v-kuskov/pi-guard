@@ -42,6 +42,20 @@ otherwise **allow**. Thresholds measured on a 54-command battery
 Fail-closed throughout: a classifier timeout, HTTP error, or malformed answer
 becomes *review*; after 5 consecutive failures only the rules decide.
 
+## File tools
+
+The `read`, `write`, and `edit` tools are guarded by deterministic rules only —
+no classifier and no content scanning. Reads are refused when the target's name
+unambiguously marks secret material (`~/.ssh`, `.gnupg`, `.env`, `id_rsa`-style
+keys, `*.pem` / `*.key` / `*.pfx` / `*.p12` / `*.ppk`, `.npmrc`, `.pypirc`,
+`.pgpass`, `.netrc`, cloud credential stores); templates like `.env.example`
+stay readable. Writes are refused unless the target provably stays under the
+working directory — path classification plus a `realpath` check that catches
+symlinks escaping it. The model receives the reason as the tool error, e.g.
+`Unsafe read: this file contains secret material (env vars, keys, or
+credentials). …` or `Forbidden: writes outside the working directory are not
+allowed. …`.
+
 ## What the model sees
 
 When a command cannot pass, the model receives exactly:

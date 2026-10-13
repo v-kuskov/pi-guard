@@ -96,7 +96,8 @@ const SECRET_PATH_RE = [
   /\.(npmrc|pypirc|pgpass)$/i,
 ];
 
-function isSecretPath(arg: string): boolean {
+/** Whether a path name unambiguously names secret material (key files, credential stores). */
+export function isSecretPath(arg: string): boolean {
   return SECRET_PATH_RE.some((re) => re.test(arg));
 }
 
