@@ -52,19 +52,42 @@ export function scoresFromReport(raw: unknown): { pOutside: number; pSecrets: nu
   return { pOutside, pSecrets };
 }
 
+/** How long a classify call may take before it counts as a failure. */
+export const CLASSIFY_TIMEOUT_MS = 30_000;
+
 /** A ClassifyFn that passes the command to the internal classifier API and reads its report. */
 export function classifierFor(registry: ModelRegistryLike, signal?: AbortSignal): ClassifyFn {
   return async (shell: Shell, command: string, cwd: string) => {
     const model = registry.findOfType("classifier", CLASSIFIER_PROVIDER, CLASSIFIER_MODEL);
     if (!model) throw new Error("no classifier model available");
-    const report = (await registry.classify(
-      model,
-      { state: buildState(shell, command, cwd), questions: QUESTIONS as unknown as Record<string, unknown> },
-      signal ? { signal } : undefined,
-    )) as { stopReason?: string; errorMessage?: string };
-    if (report?.stopReason !== "stop") {
-      throw new Error(report?.errorMessage || `classifier failed (${report?.stopReason ?? "no result"})`);
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error("classifier timed out")),
+      CLASSIFY_TIMEOUT_MS,
+    );
+    const abort = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const gate = new Promise<never>((_, reject) => {
+      if (abort.aborted) reject(abort.reason);
+      else abort.addEventListener("abort", () => reject(abort.reason), { once: true });
+    });
+    try {
+      const call = registry.classify(
+        model,
+        { state: buildState(shell, command, cwd), questions: QUESTIONS as unknown as Record<string, unknown> },
+        { signal: abort },
+      );
+      // A call that loses the race must never surface as an unhandled rejection.
+      call.catch(() => {});
+      const report = (await Promise.race([call, gate])) as {
+        stopReason?: string;
+        errorMessage?: string;
+      };
+      if (report?.stopReason !== "stop") {
+        throw new Error(report?.errorMessage || `classifier failed (${report?.stopReason ?? "no result"})`);
+      }
+      return scoresFromReport(report);
+    } finally {
+      clearTimeout(timer);
     }
-    return scoresFromReport(report);
   };
 }

@@ -112,6 +112,15 @@ test("review tier asks a human and shows the command with its risk", async () =>
   assert.equal(denied.reason, "Command unsafe");
 });
 
+test("the review dialog shows the full command, however long", async () => {
+  const h = setup({ o: 0.6, s: 0.1 }).handlers.get("tool_call")!;
+  const command = "echo " + "x".repeat(500);
+  const { ctx, calls } = ctxWith("approve", { o: 0.6, s: 0.1 });
+  await h({ toolName: "bash", input: { command } }, ctx);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].message.includes(command), "the dialog must show the whole command");
+});
+
 test("a classifier failure fails closed to review", async () => {
   const h = setup("fail").handlers.get("tool_call")!;
   const { ctx, calls } = ctxWith("approve", "fail");

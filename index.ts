@@ -37,12 +37,6 @@ function shellFor(toolName: string): Shell {
   return /power|pwsh/i.test(toolName) ? "powershell" : "bash";
 }
 
-function middleTruncate(s: string, max = 400): string {
-  if (s.length <= max) return s;
-  const half = Math.floor((max - 10) / 2);
-  return s.slice(0, half) + " … " + s.slice(-half);
-}
-
 function riskLines(v: Verdict): string[] {
   const lines: string[] = [];
   if (v.classifierError) lines.push("The classifier could not verify this command.");
@@ -112,7 +106,7 @@ export default function guardExtension(pi: ExtensionAPI): void {
     const ui = ctx.ui;
     const message = [
       "pi-guard: this command needs a human decision.",
-      middleTruncate(command),
+      command,
       ...riskLines(verdict),
     ].join("\n");
     try {

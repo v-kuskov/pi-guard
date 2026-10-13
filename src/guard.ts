@@ -35,7 +35,10 @@ export class CommandGuard {
     const cached = this.cache.get(key);
     if (cached) return cached;
     const verdict = await this.uncached(shell, command, cwd, classify);
-    this.cache.set(key, verdict);
+    // Only verdicts from a real classifier answer are cached; an error-induced
+    // review (including a timeout) would otherwise pin the command after the
+    // classifier recovers.
+    if (!verdict.classifierError) this.cache.set(key, verdict);
     return verdict;
   }
 

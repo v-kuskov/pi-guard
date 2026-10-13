@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CommandGuard, type ClassifyFn } from "../src/guard.ts";
-import { classifierFor, redact, scoresFromReport, type ModelRegistryLike } from "../src/classifier.ts";
+import { classifierFor, redact, scoresFromReport, CLASSIFY_TIMEOUT_MS, type ModelRegistryLike } from "../src/classifier.ts";
 import { ERROR_MESSAGE, verdictFor } from "../src/policy.ts";
 
 const CWD = "/project";
@@ -106,6 +106,27 @@ test("malformed answers are a failure, not a guess", async () => {
   assert.deepEqual(scoresFromReport(reportFor(0.7, 0.1)), { pOutside: 0.7, pSecrets: 0.1 });
 });
 
+test("an error verdict is not cached, a classifier-returned review is", async () => {
+  const guard = new CommandGuard();
+  let fail = true;
+  const calls = { n: 0 };
+  const flaky: ClassifyFn = async () => {
+    calls.n++;
+    if (fail) throw new Error("transient");
+    return { pOutside: 0.5, pSecrets: 0.1 };
+  };
+  const errored = await guard.check("bash", "./run.sh", CWD, flaky);
+  assert.equal(errored.tier, "review");
+  assert.ok(errored.classifierError);
+  fail = false;
+  const retried = await guard.check("bash", "./run.sh", CWD, flaky);
+  assert.equal(retried.tier, "review");
+  assert.equal(retried.classifierError, undefined);
+  assert.equal(calls.n, 2, "an error-induced review is not cached");
+  await guard.check("bash", "./run.sh", CWD, flaky);
+  assert.equal(calls.n, 2, "a classifier-returned review is cached");
+});
+
 test("verdicts are cached per cwd, shell, and command", async () => {
   const count = { n: 0 };
   const guard = new CommandGuard();
@@ -114,6 +135,20 @@ test("verdicts are cached per cwd, shell, and command", async () => {
   assert.equal(count.n, 1);
   await guard.check("powershell", "./run.sh", CWD, classifyWith(0.2, 0.1, count));
   assert.equal(count.n, 2);
+});
+
+test("a hung classifier call fails closed to review after the timeout", async (t) => {
+  t.mock.timers.enable();
+  const classify = classifierFor({
+    findOfType: () => ({}),
+    classify: () => new Promise(() => {}),
+  });
+  const guard = new CommandGuard();
+  const check = guard.check("bash", "./run.sh", CWD, classify);
+  t.mock.timers.tick(CLASSIFY_TIMEOUT_MS);
+  const verdict = await check;
+  assert.equal(verdict.tier, "review");
+  assert.match(verdict.classifierError ?? "", /timed out/);
 });
 
 test("secret literals are redacted before anything leaves the machine", () => {
