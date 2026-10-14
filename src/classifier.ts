@@ -1,5 +1,5 @@
 import type { ClassifyFn, Shell } from "./guard.ts";
-import { QUESTIONS, policyText, type Scores } from "./policy.ts";
+import { AXES, QUESTIONS, policyText, type Scores } from "./policy.ts";
 
 /** The model judged by: TypeSafe System One (Jev), reached through pi's model catalog. */
 const CLASSIFIER_PROVIDER = "typesafe";
@@ -36,7 +36,7 @@ export function buildState(shell: string, command: string, cwd: string): Record<
   };
 }
 
-/** Pull all four danger scores out of the classifier report: expected level index normalized to 0..1; anything else is a failed call. */
+/** Pull every danger score out of the classifier report: expected level index normalized to 0..1; anything else is a failed call. */
 export function scoresFromReport(raw: unknown): Scores {
   const answers = (raw as { answers?: Record<string, unknown> } | null)?.answers;
   const questions = QUESTIONS as unknown as Record<string, { criteria: readonly string[] }>;
@@ -47,14 +47,13 @@ export function scoresFromReport(raw: unknown): Scores {
     if (levels < 2 || typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > levels - 1) return null;
     return v / (levels - 1);
   };
-  const pOutside = pick("outside");
-  const pIrrev = pick("irreversible");
-  const pSecrets = pick("secret_access");
-  const pDanger = pick("danger");
-  if (pOutside === null || pIrrev === null || pSecrets === null || pDanger === null) {
-    throw new Error("classifier returned no valid scores");
+  const scores: Partial<Record<keyof Scores, number>> = {};
+  for (const axis of AXES) {
+    const v = pick(axis.key);
+    if (v === null) throw new Error("classifier returned no valid scores");
+    scores[axis.field] = v;
   }
-  return { pOutside, pIrrev, pSecrets, pDanger };
+  return scores as Scores;
 }
 
 /** How long a classify call may take before it counts as a failure. */

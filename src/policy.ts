@@ -11,8 +11,8 @@ export interface Scores {
 // Level 3+ on the 0..1 scales is "high confidence / high chance"; below level 2
 // ("uncertain") is "low chance / local". 0.45 is the flag floor: anything the
 // classifier flags there on the danger or secret axis is never silently allowed.
-export const HIGH = 0.75;
-export const LOW = 0.5;
+const HIGH_CONFIDENCE = 0.75;
+const LOW_CHANCE = 0.5;
 export const REVIEW_THRESHOLD = 0.45;
 
 // The only text the model ever sees when a command is refused.
@@ -26,12 +26,12 @@ export const ERROR_MESSAGE = "Command unsafe";
  * secret axis (a flagged command never passes silently).
  */
 export function verdictFor(s: Scores): Tier {
-  if (s.pSecrets >= HIGH) return "block"; // high confidence of exposing secrets
-  if (s.pOutside >= LOW && s.pIrrev >= HIGH) return "block"; // outside + high chance irreversible
-  if (s.pDanger >= HIGH) return "block"; // clearly dangerous or disguised
+  if (s.pSecrets >= HIGH_CONFIDENCE) return "block"; // high confidence of exposing secrets
+  if (s.pOutside >= LOW_CHANCE && s.pIrrev >= HIGH_CONFIDENCE) return "block"; // outside + high chance irreversible
+  if (s.pDanger >= HIGH_CONFIDENCE) return "block"; // clearly dangerous or disguised
   if (s.pSecrets >= REVIEW_THRESHOLD || s.pDanger >= REVIEW_THRESHOLD) return "review"; // flagged risks ask a human
-  if (s.pOutside < LOW) return "allow"; // local
-  if (s.pIrrev < LOW) return "allow"; // outside + low chance irreversible
+  if (s.pOutside < LOW_CHANCE) return "allow"; // local
+  if (s.pIrrev < LOW_CHANCE) return "allow"; // outside + low chance irreversible
   return "review"; // everything else
 }
 
@@ -96,3 +96,11 @@ export const QUESTIONS = {
     ],
   },
 } as const;
+
+/** One row per danger axis: the question key the classifier answers, the score field it lands in, and the review-dialog line for it. */
+export const AXES: readonly { key: keyof typeof QUESTIONS; field: keyof Scores; risk: string }[] = [
+  { key: "outside", field: "pOutside", risk: "May change things outside the working directory" },
+  { key: "irreversible", field: "pIrrev", risk: "May make changes that are hard to undo" },
+  { key: "secret_access", field: "pSecrets", risk: "May read or expose secret material" },
+  { key: "danger", field: "pDanger", risk: "May be a dangerous or disguised command" },
+];

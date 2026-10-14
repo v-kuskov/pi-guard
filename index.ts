@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CommandGuard, type Shell, type Verdict } from "./src/guard.ts";
 import { classifierFor, type ModelRegistryLike } from "./src/classifier.ts";
-import { ERROR_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
+import { AXES, ERROR_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
 
 const SHELL_TOOLS = ["bash", "powershell", "shell"];
@@ -12,21 +12,23 @@ const DENY = "deny";
 
 const DIALOG_TIMEOUT_MS = 120_000;
 
+/** The slice of pi's UI surface the guard uses. */
+interface Ui {
+  select?: (title: string, options: string[], opts?: { timeout?: number }) => Promise<string | undefined>;
+  confirm?: (title: string, message: string, opts?: { timeout?: number }) => Promise<boolean>;
+  notify?: (message: string, type?: "info" | "warning" | "error") => void;
+}
+
 interface ToolCallCtx {
   cwd?: string;
   workingDirectory?: string;
   signal?: AbortSignal;
   modelRegistry: ModelRegistryLike;
-  ui?: {
-    select?: (title: string, options: string[], opts?: { timeout?: number }) => Promise<string | undefined>;
-    confirm?: (title: string, message: string, opts?: { timeout?: number }) => Promise<boolean>;
-  };
+  ui?: Ui;
 }
 
 interface CommandCtx {
-  ui?: {
-    notify?: (message: string, type?: "info" | "warning" | "error") => void;
-  };
+  ui?: Ui;
 }
 
 interface Api {
@@ -51,20 +53,14 @@ function shellFor(toolName: string): Shell {
 }
 
 function riskLines(v: Verdict): string[] {
+  const pct = (p: number) => `${Math.round(p * 100)}% likely`;
   const lines: string[] = [];
   if (v.classifierError) lines.push("The classifier could not verify this command.");
-  const pct = (p: number) => `${Math.round(p * 100)}% likely`;
-  if (v.pOutside !== undefined && v.pOutside >= REVIEW_THRESHOLD) {
-    lines.push(`May change things outside the working directory (${pct(v.pOutside)}).`);
-  }
-  if (v.pIrrev !== undefined && v.pIrrev >= REVIEW_THRESHOLD) {
-    lines.push(`May make changes that are hard to undo (${pct(v.pIrrev)}).`);
-  }
-  if (v.pSecrets !== undefined && v.pSecrets >= REVIEW_THRESHOLD) {
-    lines.push(`May read or expose secret material (${pct(v.pSecrets)}).`);
-  }
-  if (v.pDanger !== undefined && v.pDanger >= REVIEW_THRESHOLD) {
-    lines.push(`May be a dangerous or disguised command (${pct(v.pDanger)}).`);
+  for (const { field, risk } of AXES) {
+    const score = v[field];
+    if (score !== undefined && score >= REVIEW_THRESHOLD) {
+      lines.push(`${risk} (${pct(score)}).`);
+    }
   }
   if (!lines.length) lines.push("The classifier was unsure about this command.");
   return lines;
@@ -85,21 +81,17 @@ export default function guardExtension(pi: ExtensionAPI): void {
     else console.log(message);
   };
 
-  api.registerCommand("guard:off", {
-    description: "Turn the guard off for this session",
-    handler: async (_args, ctx) => {
-      guardEnabled = false;
-      reportState(ctx);
-    },
-  });
-
-  api.registerCommand("guard:on", {
-    description: "Turn the guard on for this session",
-    handler: async (_args, ctx) => {
-      guardEnabled = true;
-      reportState(ctx);
-    },
-  });
+  const registerToggle = (name: string, enabled: boolean) => {
+    api.registerCommand(`guard:${name}`, {
+      description: `Turn the guard ${name} for this session`,
+      handler: async (_args, ctx) => {
+        guardEnabled = enabled;
+        reportState(ctx);
+      },
+    });
+  };
+  registerToggle("off", false);
+  registerToggle("on", true);
 
   api.on("tool_call", async (event, ctx) => {
     if (!guardEnabled) return undefined;

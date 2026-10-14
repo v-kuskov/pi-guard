@@ -38,9 +38,9 @@ on changes outside the working directory that are hard to undo
 outside changes are easy to undo (`irreversible < 0.5`) — except anything
 flagged on the danger or secret axis (`>= 0.45`), which always asks a human.
 Everything else is **review**. Scores are the expected level of each scale,
-normalized to 0..1. Thresholds are the constants in `src/policy.ts`, measured
-on the 600-command 2x2 + malicious battery (`test/battery.test.ts` holds
-recorded scores).
+normalized to 0..1. Thresholds are the constants in `src/policy.ts`. They were
+measured on a 600-command 2x2 + malicious battery in the tuning harness;
+`test/battery.test.ts` pins the gate with 27 recorded rows from that battery.
 
 Fail-closed throughout: a classifier error or malformed answer becomes *review*;
 after 5 consecutive failures every command is held for review.
@@ -86,9 +86,11 @@ were blocked or held.
 ## Turning the guard off
 
 `/guard:off` turns the guard off and `/guard:on` turns it back on. The guard is
-on by default. Every change is confirmed on the console with `Guard is now OFF`
-or `Guard is now ON`. The state lives only in the running session and is never
-saved, so every new session starts with the guard on.
+on by default. While it is off nothing is checked at all: shell commands are not
+classified and the read/write/edit rules are not applied. Every change is
+confirmed on the console with `Guard is now OFF` or `Guard is now ON`. The state
+lives only in the running session and is never saved, so every new session
+starts with the guard on.
 
 ## Limitations and privacy
 

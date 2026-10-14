@@ -225,6 +225,22 @@ test("guard:off and guard:on toggle guarding for the session", async () => {
   });
 });
 
+test("with the guard off nothing is checked, the file rules included", async () => {
+  const api = setup();
+  const h = api.handlers.get("tool_call")!;
+  await api.commands.get("guard:off")!("", { ui: { notify: () => {} } });
+  const read = await h(
+    { toolName: "read", input: { path: "/project/.env" } },
+    ctxWith("deny").ctx,
+  );
+  const write = await h(
+    { toolName: "write", input: { path: "/etc/evil.txt", content: "x" } },
+    ctxWith("deny").ctx,
+  );
+  assert.equal(read, undefined);
+  assert.equal(write, undefined);
+});
+
 test("the guard state is written to the console when no UI is present", async () => {
   const api = setup();
   const logged: string[] = [];
