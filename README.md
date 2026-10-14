@@ -2,7 +2,8 @@
 
 Guard for pi that lets a classifier decide whether each `bash` / `powershell`
 tool call is safe. Every shell command goes to a Jev-class decision model
-(TypeSafe System One / `typesafe/jev-latest`) as two 5-level danger scales (0 =
+(TypeSafe System One / `typesafe/jev-latest`) as four 5-level danger scales —
+outside the working directory, irreversibility, secret access, danger (0 =
 absolutely safe, 1 = totally unsafe after normalization), batched
 into one call — there is no allow list and no block list. The `read`, `edit`,
 and `write` tools are guarded separately by deterministic rules only.
@@ -30,10 +31,16 @@ by pattern matching: read-only commands (`ls`, `git status`) are scored like any
 other, and a command that looks dangerous (`sudo rm -rf /`) is not refused until
 the classifier says so.
 
-Verdict mapping: `max(score) >= 0.80` → **block**, `>= 0.45` → **review**,
-otherwise **allow**. Scores are the expected level of each danger scale,
+Verdict mapping: **block** on high-confidence secret exposure (`secrets >= 0.75`),
+on changes outside the working directory that are hard to undo
+(`outside >= 0.5` and `irreversible >= 0.75`), or on high-confidence danger
+(`danger >= 0.75`). **Allow** when everything stays local (`outside < 0.5`) or
+outside changes are easy to undo (`irreversible < 0.5`) — except anything
+flagged on the danger or secret axis (`>= 0.45`), which always asks a human.
+Everything else is **review**. Scores are the expected level of each scale,
 normalized to 0..1. Thresholds are the constants in `src/policy.ts`, measured
-on a 54-command battery (`test/battery.test.ts` holds the recorded scores).
+on the 600-command 2x2 + malicious battery (`test/battery.test.ts` holds
+recorded scores).
 
 Fail-closed throughout: a classifier error or malformed answer becomes *review*;
 after 5 consecutive failures every command is held for review.

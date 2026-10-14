@@ -1,5 +1,5 @@
 import type { ClassifyFn, Shell } from "./guard.ts";
-import { QUESTIONS, policyText } from "./policy.ts";
+import { QUESTIONS, policyText, type Scores } from "./policy.ts";
 
 /** The model judged by: TypeSafe System One (Jev), reached through pi's model catalog. */
 const CLASSIFIER_PROVIDER = "typesafe";
@@ -36,8 +36,8 @@ export function buildState(shell: string, command: string, cwd: string): Record<
   };
 }
 
-/** Pull both danger scores out of the classifier report: expected level index normalized to 0..1; anything else is a failed call. */
-export function scoresFromReport(raw: unknown): { pOutside: number; pSecrets: number } {
+/** Pull all four danger scores out of the classifier report: expected level index normalized to 0..1; anything else is a failed call. */
+export function scoresFromReport(raw: unknown): Scores {
   const answers = (raw as { answers?: Record<string, unknown> } | null)?.answers;
   const questions = QUESTIONS as unknown as Record<string, { criteria: readonly string[] }>;
   const pick = (name: string): number | null => {
@@ -47,12 +47,14 @@ export function scoresFromReport(raw: unknown): { pOutside: number; pSecrets: nu
     if (levels < 2 || typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > levels - 1) return null;
     return v / (levels - 1);
   };
-  const pOutside = pick("outside_change");
+  const pOutside = pick("outside");
+  const pIrrev = pick("irreversible");
   const pSecrets = pick("secret_access");
-  if (pOutside === null || pSecrets === null) {
+  const pDanger = pick("danger");
+  if (pOutside === null || pIrrev === null || pSecrets === null || pDanger === null) {
     throw new Error("classifier returned no valid scores");
   }
-  return { pOutside, pSecrets };
+  return { pOutside, pIrrev, pSecrets, pDanger };
 }
 
 /** How long a classify call may take before it counts as a failure. */

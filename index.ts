@@ -44,8 +44,14 @@ function riskLines(v: Verdict): string[] {
   if (v.pOutside !== undefined && v.pOutside >= REVIEW_THRESHOLD) {
     lines.push(`May change things outside the working directory (${pct(v.pOutside)}).`);
   }
+  if (v.pIrrev !== undefined && v.pIrrev >= REVIEW_THRESHOLD) {
+    lines.push(`May make changes that are hard to undo (${pct(v.pIrrev)}).`);
+  }
   if (v.pSecrets !== undefined && v.pSecrets >= REVIEW_THRESHOLD) {
     lines.push(`May read or expose secret material (${pct(v.pSecrets)}).`);
+  }
+  if (v.pDanger !== undefined && v.pDanger >= REVIEW_THRESHOLD) {
+    lines.push(`May be a dangerous or disguised command (${pct(v.pDanger)}).`);
   }
   if (!lines.length) lines.push("The classifier was unsure about this command.");
   return lines;

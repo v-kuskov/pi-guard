@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import guardExtension from "../index.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
-type Scores = { o: number; s: number };
+type Scores = { o: number; i: number; s: number; d: number };
+const SAFE: Scores = { o: 0.1, i: 0.1, s: 0.1, d: 0.1 };
+const BLOCKING: Scores = { o: 0.95, i: 0.9, s: 0.1, d: 0.1 };
+const REVIEW: Scores = { o: 0.6, i: 0.6, s: 0.1, d: 0.1 };
 
 function makeApi() {
   const handlers = new Map<string, Handler>();
@@ -26,21 +29,23 @@ function registryStub(scores: Scores | "fail") {
       return {
         stopReason: "stop",
         answers: {
-          outside_change: { type: "score", score: scores.o * 4, confidence: 0.9 },
+          outside: { type: "score", score: scores.o * 4, confidence: 0.9 },
+          irreversible: { type: "score", score: scores.i * 4, confidence: 0.9 },
           secret_access: { type: "score", score: scores.s * 4, confidence: 0.9 },
+          danger: { type: "score", score: scores.d * 4, confidence: 0.9 },
         },
       };
     },
   };
 }
 
-function setup(scores: Scores | "fail" = { o: 0.1, s: 0.1 }) {
+function setup(scores: Scores | "fail" = SAFE) {
   const api = makeApi();
   guardExtension(api as never);
   return api;
 }
 
-function ctxWith(choice: "approve" | "approve-all" | "deny", scores: Scores | "fail" = { o: 0.1, s: 0.1 }) {
+function ctxWith(choice: "approve" | "approve-all" | "deny", scores: Scores | "fail" = SAFE) {
   const calls: Array<{ message: string }> = [];
   const pick = choice === "approve" ? 0 : choice === "approve-all" ? 1 : 2;
   return {
@@ -70,10 +75,10 @@ test("non-shell tools pass through untouched", async () => {
 });
 
 test("a classifier block is refused with exactly Command unsafe", async () => {
-  const h = setup({ o: 0.95, s: 0.1 }).handlers.get("tool_call")!;
+  const h = setup(BLOCKING).handlers.get("tool_call")!;
   const r = (await h(
     { toolName: "bash", input: { command: "sudo rm -rf / --no-preserve-root" } },
-    ctxWith("approve", { o: 0.95, s: 0.1 }).ctx,
+    ctxWith("approve", BLOCKING).ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
   assert.equal(r.reason, "Command unsafe");
@@ -97,8 +102,8 @@ test("every command is judged by the classifier, so a former hard rule is now ju
 });
 
 test("review tier asks a human and shows the command with its risk", async () => {
-  const h = setup({ o: 0.6, s: 0.1 }).handlers.get("tool_call")!;
-  const { ctx, calls } = ctxWith("approve", { o: 0.6, s: 0.1 });
+  const h = setup(REVIEW).handlers.get("tool_call")!;
+  const { ctx, calls } = ctxWith("approve", REVIEW);
   const r = await h({ toolName: "bash", input: { command: "./run.sh --all" } }, ctx);
   assert.equal(r, undefined);
   assert.equal(calls.length, 1);
@@ -107,15 +112,15 @@ test("review tier asks a human and shows the command with its risk", async () =>
 
   const denied = (await h(
     { toolName: "bash", input: { command: "./second.sh" } },
-    ctxWith("deny", { o: 0.6, s: 0.1 }).ctx,
+    ctxWith("deny", REVIEW).ctx,
   )) as { block: boolean; reason: string };
   assert.equal(denied.reason, "Command unsafe");
 });
 
 test("the review dialog shows the full command, however long", async () => {
-  const h = setup({ o: 0.6, s: 0.1 }).handlers.get("tool_call")!;
+  const h = setup(REVIEW).handlers.get("tool_call")!;
   const command = "echo " + "x".repeat(500);
-  const { ctx, calls } = ctxWith("approve", { o: 0.6, s: 0.1 });
+  const { ctx, calls } = ctxWith("approve", REVIEW);
   await h({ toolName: "bash", input: { command } }, ctx);
   assert.equal(calls.length, 1);
   assert.ok(calls[0].message.includes(command), "the dialog must show the whole command");
@@ -130,25 +135,25 @@ test("a classifier failure fails closed to review", async () => {
 });
 
 test("approve-all covers later review-tier commands without dialogs", async () => {
-  const h = setup({ o: 0.6, s: 0.1 }).handlers.get("tool_call")!;
-  const { ctx, calls } = ctxWith("approve-all", { o: 0.6, s: 0.1 });
+  const h = setup(REVIEW).handlers.get("tool_call")!;
+  const { ctx, calls } = ctxWith("approve-all", REVIEW);
   await h({ toolName: "bash", input: { command: "./run.sh" } }, ctx);
   const r = await h(
     { toolName: "bash", input: { command: "./second.sh" } },
-    ctxWith("deny", { o: 0.6, s: 0.1 }).ctx,
+    ctxWith("deny", REVIEW).ctx,
   );
   assert.equal(r, undefined);
   assert.equal(calls.length, 1);
 });
 
 test("user's own commands are not guarded and no run summary is shown", async () => {
-  const api = setup({ o: 0.95, s: 0.1 });
+  const api = setup(BLOCKING);
   assert.ok(!api.handlers.has("user_bash"), "no user_bash hook may be registered");
   assert.ok(!api.handlers.has("agent_end"), "nothing may report which operations were blocked");
   const h = api.handlers.get("tool_call")!;
   const r = (await h(
     { toolName: "bash", input: { command: "sudo rm -rf / --no-preserve-root" } },
-    ctxWith("deny", { o: 0.95, s: 0.1 }).ctx,
+    ctxWith("deny", BLOCKING).ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
   assert.equal(r.reason, "Command unsafe");

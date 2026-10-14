@@ -1,18 +1,12 @@
-import { verdictFor, type Tier } from "./policy.ts";
+import { verdictFor, type Scores, type Tier } from "./policy.ts";
 
 export type Shell = "bash" | "powershell";
 
 /** Scores the classifier report for one command: normalized danger (0..1) per question. */
-export type ClassifyFn = (
-  shell: Shell,
-  command: string,
-  cwd: string,
-) => Promise<{ pOutside: number; pSecrets: number }>;
+export type ClassifyFn = (shell: Shell, command: string, cwd: string) => Promise<Scores>;
 
-export interface Verdict {
+export interface Verdict extends Partial<Scores> {
   tier: Tier;
-  pOutside?: number;
-  pSecrets?: number;
   classifierError?: string;
 }
 
@@ -48,9 +42,9 @@ export class CommandGuard {
       return { tier: "review", classifierError: "classifier disabled after repeated failures" };
     }
     try {
-      const { pOutside, pSecrets } = await classify(shell, command, cwd);
+      const scores = await classify(shell, command, cwd);
       this.consecutiveFailures = 0;
-      return { tier: verdictFor(pOutside, pSecrets), pOutside, pSecrets };
+      return { tier: verdictFor(scores), ...scores };
     } catch (err) {
       this.consecutiveFailures++;
       return {
