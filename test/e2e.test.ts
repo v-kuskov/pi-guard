@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import guardExtension from "../index.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
+type CommandHandler = (args: string, ctx: unknown) => Promise<void>;
 type Scores = { o: number; i: number; s: number; d: number };
 const SAFE: Scores = { o: 0.1, i: 0.1, s: 0.1, d: 0.1 };
 const BLOCKING: Scores = { o: 0.95, i: 0.9, s: 0.1, d: 0.1 };
@@ -10,10 +11,15 @@ const REVIEW: Scores = { o: 0.6, i: 0.6, s: 0.1, d: 0.1 };
 
 function makeApi() {
   const handlers = new Map<string, Handler>();
+  const commands = new Map<string, CommandHandler>();
   return {
     handlers,
+    commands,
     on(name: string, handler: Handler) {
       handlers.set(name, handler);
+    },
+    registerCommand(name: string, options: { handler: CommandHandler }) {
+      commands.set(name, options.handler);
     },
   };
 }
@@ -195,4 +201,39 @@ test("write and edit outside the working directory are refused with Forbidden", 
     ctxWith("deny").ctx,
   );
   assert.equal(ok, undefined);
+});
+
+test("guard:off and guard:on toggle guarding for the session", async () => {
+  const api = setup();
+  const h = api.handlers.get("tool_call")!;
+  const bad = { toolName: "bash", input: { command: "sudo rm -rf /" } };
+  const notices: string[] = [];
+  const cmdCtx = { ui: { notify: (message: string) => void notices.push(message) } };
+
+  assert.ok(api.commands.has("guard:off"));
+  assert.ok(api.commands.has("guard:on"));
+
+  await api.commands.get("guard:off")!("", cmdCtx);
+  assert.deepEqual(notices, ["Guard is now OFF"]);
+  assert.equal(await h(bad, ctxWith("deny", BLOCKING).ctx), undefined);
+
+  await api.commands.get("guard:on")!("", cmdCtx);
+  assert.deepEqual(notices, ["Guard is now OFF", "Guard is now ON"]);
+  assert.deepEqual(await h(bad, ctxWith("deny", BLOCKING).ctx), {
+    block: true,
+    reason: "Command unsafe",
+  });
+});
+
+test("the guard state is written to the console when no UI is present", async () => {
+  const api = setup();
+  const logged: string[] = [];
+  const originalLog = console.log;
+  console.log = (message: string) => void logged.push(message);
+  try {
+    await api.commands.get("guard:off")!("", {});
+  } finally {
+    console.log = originalLog;
+  }
+  assert.deepEqual(logged, ["Guard is now OFF"]);
 });

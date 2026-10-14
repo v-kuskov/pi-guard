@@ -83,6 +83,13 @@ line per flagged risk, and offers:
 The user's own `!` commands are never guarded. Nothing reports which commands
 were blocked or held.
 
+## Turning the guard off
+
+`/guard:off` turns the guard off and `/guard:on` turns it back on. The guard is
+on by default. Every change is confirmed on the console with `Guard is now OFF`
+or `Guard is now ON`. The state lives only in the running session and is never
+saved, so every new session starts with the guard on.
+
 ## Limitations and privacy
 
 - The command text is sent to the classifier through pi's own provider

@@ -23,6 +23,12 @@ interface ToolCallCtx {
   };
 }
 
+interface CommandCtx {
+  ui?: {
+    notify?: (message: string, type?: "info" | "warning" | "error") => void;
+  };
+}
+
 interface Api {
   on(
     name: "tool_call",
@@ -30,6 +36,13 @@ interface Api {
       event: { toolName: string; input: Record<string, unknown> },
       ctx: ToolCallCtx,
     ) => Promise<{ block: true; reason: string } | undefined>,
+  ): void;
+  registerCommand(
+    name: string,
+    options: {
+      description?: string;
+      handler: (args: string, ctx: CommandCtx) => Promise<void>;
+    },
   ): void;
 }
 
@@ -61,11 +74,35 @@ export default function guardExtension(pi: ExtensionAPI): void {
   const guard = new CommandGuard();
 
   let approveAllReview = false;
+  let guardEnabled = true;
   const deny = () => ({ block: true as const, reason: ERROR_MESSAGE });
 
   const api = pi as unknown as Api;
 
+  const reportState = (ctx: CommandCtx) => {
+    const message = guardEnabled ? "Guard is now ON" : "Guard is now OFF";
+    if (ctx.ui?.notify) ctx.ui.notify(message, "info");
+    else console.log(message);
+  };
+
+  api.registerCommand("guard:off", {
+    description: "Turn the guard off for this session",
+    handler: async (_args, ctx) => {
+      guardEnabled = false;
+      reportState(ctx);
+    },
+  });
+
+  api.registerCommand("guard:on", {
+    description: "Turn the guard on for this session",
+    handler: async (_args, ctx) => {
+      guardEnabled = true;
+      reportState(ctx);
+    },
+  });
+
   api.on("tool_call", async (event, ctx) => {
+    if (!guardEnabled) return undefined;
     const cwd = ctx.cwd ?? ctx.workingDirectory ?? process.cwd();
     const filePath = event.input?.path;
     const hasPath = typeof filePath === "string" && filePath.trim().length > 0;
