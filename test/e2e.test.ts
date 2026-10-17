@@ -253,3 +253,228 @@ test("the guard state is written to the console when no UI is present", async ()
   }
   assert.deepEqual(logged, ["Guard is now OFF"]);
 });
+
+test("guard:auto registers and auto-approves every review-tier command", async () => {
+  const api = setup(REVIEW);
+  const h = api.handlers.get("tool_call")!;
+  assert.ok(api.commands.has("guard:auto"));
+
+  const notices: string[] = [];
+  await api.commands.get("guard:auto")!("", { ui: { notify: (message: string) => void notices.push(message) } });
+  assert.deepEqual(notices, ["Guard is now AUTO"]);
+
+  // Even a human who would deny is never asked: auto mode approves the question.
+  const { ctx, calls } = ctxWith("deny", REVIEW);
+  const r = await h({ toolName: "bash", input: { command: "./run.sh" } }, ctx);
+  assert.equal(r, undefined);
+  assert.equal(calls.length, 0, "auto mode never opens a dialog");
+});
+
+test("auto mode still blocks commands the classifier is sure are unsafe", async () => {
+  const api = setup(BLOCKING);
+  const h = api.handlers.get("tool_call")!;
+  await api.commands.get("guard:auto")!("", { ui: { notify: () => {} } });
+  const r = (await h(
+    { toolName: "bash", input: { command: "sudo rm -rf /" } },
+    ctxWith("deny", BLOCKING).ctx,
+  )) as { block: boolean; reason: string };
+  assert.equal(r.block, true);
+  assert.equal(r.reason, "Command unsafe");
+});
+
+test("auto mode fails closed when the classifier cannot judge", async () => {
+  const api = setup("fail");
+  const h = api.handlers.get("tool_call")!;
+  await api.commands.get("guard:auto")!("", { ui: { notify: () => {} } });
+  const r = (await h(
+    { toolName: "bash", input: { command: "./run.sh" } },
+    ctxWith("deny", "fail").ctx,
+  )) as { block: boolean; reason: string };
+  assert.equal(r.block, true, "an unreachable classifier is refused, not auto-approved");
+  assert.equal(r.reason, "Command unsafe");
+});
+
+test("leaving auto mode restores the human dialog", async () => {
+  const api = setup(REVIEW);
+  const h = api.handlers.get("tool_call")!;
+  const cmdCtx = { ui: { notify: () => {} } };
+  await api.commands.get("guard:auto")!("", cmdCtx);
+  await api.commands.get("guard:on")!("", cmdCtx);
+
+  const { ctx, calls } = ctxWith("deny", REVIEW);
+  const r = (await h({ toolName: "bash", input: { command: "./run.sh" } }, ctx)) as { block: boolean };
+  assert.equal(r.block, true, "on mode asks again and a denial blocks");
+  assert.equal(calls.length, 1);
+});
+
+test("switching modes clears a prior approve-all chosen in a dialog", async () => {
+  const api = setup(REVIEW);
+  const h = api.handlers.get("tool_call")!;
+  // Pick "approve all review-tier commands this session" while in on mode.
+  await h({ toolName: "bash", input: { command: "./run.sh" } }, ctxWith("approve-all", REVIEW).ctx);
+  // Prove the session-wide approval is live: the next review-tier command
+  // passes with no dialog even though the human would deny.
+  assert.equal(
+    await h({ toolName: "bash", input: { command: "./middle.sh" } }, ctxWith("deny", REVIEW).ctx),
+    undefined,
+  );
+
+  const cmdCtx = { ui: { notify: () => {} } };
+  await api.commands.get("guard:auto")!("", cmdCtx);
+  await api.commands.get("guard:on")!("", cmdCtx);
+
+  // The stale session-wide approval must not outlive an explicit mode switch.
+  const { ctx, calls } = ctxWith("deny", REVIEW);
+  const r = (await h({ toolName: "bash", input: { command: "./second.sh" } }, ctx)) as { block: boolean };
+  assert.equal(r.block, true);
+  assert.equal(calls.length, 1, "on mode asks a human again");
+});
+
+test("a new session starts with the guard on even after auto or off", async () => {
+  const api = setup(REVIEW);
+  const h = api.handlers.get("tool_call")!;
+  const cmdCtx = { ui: { notify: () => {} } };
+  await api.commands.get("guard:off")!("", cmdCtx);
+  await api.commands.get("guard:auto")!("", cmdCtx);
+
+  // A fresh session (fork/resume/reload) resets the mode to the safe default.
+  await api.handlers.get("session_start")!(
+    { type: "session_start", reason: "new" },
+    { ui: { notify: () => {} } },
+  );
+
+  const { ctx, calls } = ctxWith("deny", REVIEW);
+  const r = (await h({ toolName: "bash", input: { command: "./run.sh" } }, ctx)) as { block: boolean };
+  assert.equal(r.block, true, "the fresh session asks a human again");
+  assert.equal(calls.length, 1);
+});
+
+/** Theme stub that records the color token around the text, like pi's Theme.fg. */
+const themeStub = {
+  fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+};
+
+/** A ui + session ctx that lets the extension install its custom footer, like pi's TUI. */
+function footerHarness() {
+  const api = makeApi();
+  guardExtension(api as never);
+  let renders = 0;
+  let component: { render(width: number): string[] } | undefined;
+  const theme = themeStub;
+  const footerData = {
+    getGitBranch: () => null,
+    getExtensionStatuses: () => new Map<string, string>(),
+    onBranchChange: () => () => {},
+  };
+  const tui = { requestRender: () => void renders++ };
+  // pi's TUI calls the factory right away when setFooter is invoked.
+  const ui = {
+    notify: () => {},
+    setFooter: (f: ((tui: unknown, theme: unknown, footerData: unknown) => unknown) | undefined) => {
+      component = f ? (f(tui, theme, footerData) as { render(width: number): string[] }) : undefined;
+    },
+  };
+  const ctx = {
+    cwd: "/home/user/project",
+    modelRegistry: registryStub(SAFE),
+    ui,
+    sessionManager: {
+      getCwd: () => "/home/user/project",
+      getSessionName: () => undefined,
+      getEntries: () => [],
+    },
+    model: { id: "test-model", contextWindow: 128000 },
+    getContextUsage: () => ({ tokens: 1000, contextWindow: 128000, percent: 0.8 }),
+  };
+  return { api, ctx, component: () => component, renders: () => renders };
+}
+
+test("the footer widget shows the guard mode on the same line as the context size", async () => {
+  const { api, ctx, component, renders } = footerHarness();
+  const sessionStart = api.handlers.get("session_start")!;
+  await sessionStart({ type: "session_start", reason: "startup" }, ctx);
+
+  assert.ok(component(), "a custom footer is installed at session start");
+
+  // The badge sits on the second line, right beside the context size.
+  const statsLine = component()!.render(200)[1];
+  assert.match(statsLine, /0\.8%\/128k/);
+  assert.match(statsLine, /<success>Guard ON<\/success>/);
+  assert.match(statsLine, /0\.8%\/128k.*<success>Guard ON<\/success>/);
+
+  // Changing mode repaints the badge with the matching color, same line.
+  await api.commands.get("guard:auto")!("", { ui: ctx.ui });
+  const autoLine = component()!.render(200)[1];
+  assert.match(autoLine, /<warning>Guard AUTO<\/warning>/);
+  assert.match(autoLine, /0\.8%\/128k.*<warning>Guard AUTO<\/warning>/);
+
+  await api.commands.get("guard:off")!("", { ui: ctx.ui });
+  const offLine = component()!.render(200)[1];
+  assert.match(offLine, /<error>NO GUARD<\/error>/);
+  assert.match(offLine, /0\.8%\/128k.*<error>NO GUARD<\/error>/);
+
+  assert.equal(renders(), 2, "every mode switch repaints the footer");
+});
+
+test("the footer keeps pi's stats, model name, and other statuses beside the badge", async () => {
+  const api = makeApi();
+  guardExtension(api as never);
+  let component: { render(width: number): string[] } | undefined;
+  const ui = {
+    notify: () => {},
+    setFooter: (f: ((tui: unknown, theme: unknown, footerData: unknown) => unknown) | undefined) => {
+      component = f
+        ? (f(
+            { requestRender: () => {} },
+            themeStub,
+            {
+              getGitBranch: () => "main",
+              getExtensionStatuses: () => new Map([["other", "ext status"]]),
+              onBranchChange: () => () => {},
+            },
+          ) as { render(width: number): string[] })
+        : undefined;
+    },
+  };
+  const entries = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        usage: { input: 12000, output: 3000, cacheRead: 5000, cacheWrite: 2000, cost: { total: 0.004 } },
+      },
+    },
+  ];
+  const ctx = {
+    cwd: "/home/user/project",
+    modelRegistry: registryStub(SAFE),
+    ui,
+    sessionManager: {
+      getCwd: () => "/home/user/project",
+      getSessionName: () => "session-x",
+      getEntries: () => entries,
+    },
+    model: { id: "test-model", contextWindow: 128000, reasoning: true },
+    thinkingLevel: "medium",
+    getContextUsage: () => ({ tokens: 30000, contextWindow: 128000, percent: 23.4 }),
+  };
+  await api.handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+
+  const lines = component!.render(200);
+  const stats = lines[1];
+  // Token totals, cache hit rate, and cost, as pi's own footer renders them.
+  assert.match(stats, /↑12k/);
+  assert.match(stats, /↓3\.0k/);
+  assert.match(stats, /R5\.0k/);
+  assert.match(stats, /W2\.0k/);
+  assert.match(stats, /CH26\.3%/); // 5000 / (12000+5000+2000)
+  assert.match(stats, /\$0\.004/);
+  assert.match(stats, /23\.4%\/128k/);
+  // Model name with its thinking level on the right, and the badge beside the context size.
+  assert.match(stats, /test-model • medium/);
+  assert.match(stats, /23\.4%\/128k.*<success>Guard ON<\/success>/);
+  // pwd line keeps the branch and session name; other extensions' statuses stay.
+  assert.match(lines[0], /\(main\)/);
+  assert.match(lines[0], /• session-x/);
+  assert.match(lines[2], /ext status/);
+});

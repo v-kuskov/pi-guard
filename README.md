@@ -83,14 +83,40 @@ line per flagged risk, and offers:
 The user's own `!` commands are never guarded. Nothing reports which commands
 were blocked or held.
 
-## Turning the guard off
+## Modes
 
-`/guard:off` turns the guard off and `/guard:on` turns it back on. The guard is
-on by default. While it is off nothing is checked at all: shell commands are not
-classified and the read/write/edit rules are not applied. Every change is
-confirmed on the console with `Guard is now OFF` or `Guard is now ON`. The state
-lives only in the running session and is never saved, so every new session
-starts with the guard on.
+Three modes, switched per session with a command:
+
+- `/guard:on` — the default. Every review-tier command asks a human; blocks are
+  refused.
+- `/guard:auto` — every question is approved automatically. Review-tier
+  commands pass without a dialog, but commands the classifier is sure are
+  unsafe are still blocked and the read/write/edit rules still apply. If the
+  classifier cannot judge at all (outage, timeout, malformed answer), auto mode
+  fails closed like everywhere else: with no human to ask, the command is
+  refused rather than run unvetted.
+- `/guard:off` — nothing is checked at all: shell commands are not classified
+  and the read/write/edit rules are not applied.
+
+Every switch is confirmed on the console with `Guard is now ON`, `Guard is now
+AUTO`, or `Guard is now OFF`. Switching modes also clears any leftover
+"approve all review-tier commands this session" choice from a dialog, so the
+mode you pick is authoritative. The state lives only in the running session and
+is never saved: a forked, resumed, or reloaded session starts with the guard on
+again.
+
+### Mode widget
+
+In the interactive UI the current mode is shown as a colored widget on the
+footer's status line, right next to the context size (the footer is replaced
+with one that reproduces pi's own stats and inserts the badge):
+
+- `Guard ON` in green (`success` theme token) — safe
+- `Guard AUTO` in yellow (`warning` theme token) — on autopilot
+- `NO GUARD` in red (`error` theme token) — dangerous
+
+The colors come from the active pi theme, so they match whatever theme is in
+use. The widget updates immediately when a mode command is run.
 
 ## Limitations and privacy
 

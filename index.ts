@@ -3,6 +3,7 @@ import { CommandGuard, type Shell, type Verdict } from "./src/guard.ts";
 import { classifierFor, type ModelRegistryLike } from "./src/classifier.ts";
 import { AXES, ERROR_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
+import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 
 const SHELL_TOOLS = ["bash", "powershell", "shell"];
 
@@ -12,11 +13,21 @@ const DENY = "deny";
 
 const DIALOG_TIMEOUT_MS = 120_000;
 
+/** A component pi's footer renders. */
+interface FooterComponent {
+  render(width: number): string[];
+  invalidate?(): void;
+  dispose?(): void;
+}
+
 /** The slice of pi's UI surface the guard uses. */
 interface Ui {
   select?: (title: string, options: string[], opts?: { timeout?: number }) => Promise<string | undefined>;
   confirm?: (title: string, message: string, opts?: { timeout?: number }) => Promise<boolean>;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
+  setFooter?: (
+    factory: ((tui: unknown, theme: FooterTheme, footerData: FooterData) => FooterComponent) | undefined,
+  ) => void;
 }
 
 interface ToolCallCtx {
@@ -39,6 +50,7 @@ interface Api {
       ctx: ToolCallCtx,
     ) => Promise<{ block: true; reason: string } | undefined>,
   ): void;
+  on(name: "session_start", handler: (event: unknown, ctx: CommandCtx & FooterContext) => void | Promise<void>): void;
   registerCommand(
     name: string,
     options: {
@@ -69,32 +81,79 @@ function riskLines(v: Verdict): string[] {
 export default function guardExtension(pi: ExtensionAPI): void {
   const guard = new CommandGuard();
 
+  /** Current guard mode. "on" asks a human; "auto" approves every review-tier command; "off" checks nothing. */
+  let guardMode: GuardMode = "on";
+  /** One-shot "approve all review-tier commands this session" chosen in a review dialog ("on" mode only). */
   let approveAllReview = false;
-  let guardEnabled = true;
   const deny = () => ({ block: true as const, reason: ERROR_MESSAGE });
 
   const api = pi as unknown as Api;
 
-  const reportState = (ctx: CommandCtx) => {
-    const message = guardEnabled ? "Guard is now ON" : "Guard is now OFF";
+  // --- Footer widget: shows the guard mode on the same line as the context size ---
+
+  /** Lets a mode change repaint the footer immediately. */
+  let requestRender: (() => void) | undefined;
+
+  const installFooter = (ctx: FooterContext & { ui?: Ui }) => {
+    const setFooter = ctx.ui?.setFooter;
+    if (!setFooter) return; // no TUI footer to replace (rpc/print mode)
+    const footerCtx = ctx;
+    requestRender = undefined;
+    setFooter((tui, theme, footerData) => {
+      const tuiLike = tui as { requestRender?: () => void };
+      requestRender = () => tuiLike.requestRender?.();
+      const unsubscribe = footerData.onBranchChange?.(() => tuiLike.requestRender?.());
+      return {
+        render: (width: number) => renderFooter(width, footerCtx, theme, footerData, () => guardMode),
+        invalidate() {},
+        dispose() {
+          unsubscribe?.();
+        },
+      };
+    });
+  };
+
+  // --- Mode commands ---
+
+  const reportState = (ctx: CommandCtx, message: string) => {
     if (ctx.ui?.notify) ctx.ui.notify(message, "info");
     else console.log(message);
   };
 
-  const registerToggle = (name: string, enabled: boolean) => {
+  const setMode = (mode: GuardMode) => {
+    guardMode = mode;
+    // An explicit mode switch makes the mode authoritative again: a leftover
+    // session-wide approval from a dialog must not outlive it.
+    approveAllReview = false;
+  };
+
+  const registerMode = (name: string, mode: GuardMode, message: string) => {
     api.registerCommand(`guard:${name}`, {
-      description: `Turn the guard ${name} for this session`,
+      description: `Set the guard to ${name} for this session`,
       handler: async (_args, ctx) => {
-        guardEnabled = enabled;
-        reportState(ctx);
+        setMode(mode);
+        // The footer reads the live mode on every render; a mode change only
+        // needs a repaint, not a reinstall of the whole footer.
+        requestRender?.();
+        reportState(ctx, message);
       },
     });
   };
-  registerToggle("off", false);
-  registerToggle("on", true);
+  registerMode("on", "on", "Guard is now ON");
+  registerMode("auto", "auto", "Guard is now AUTO");
+  registerMode("off", "off", "Guard is now OFF");
+
+  api.on("session_start", async (_event, ctx) => {
+    // Every session starts with the guard on: the mode lives only in the
+    // running session and must not leak into a forked, resumed, or reloaded
+    // one. This also makes the widget show the true starting mode.
+    setMode("on");
+    // Install the widget up front so the current mode is visible from the start.
+    installFooter(ctx);
+  });
 
   api.on("tool_call", async (event, ctx) => {
-    if (!guardEnabled) return undefined;
+    if (guardMode === "off") return undefined;
     const cwd = ctx.cwd ?? ctx.workingDirectory ?? process.cwd();
     const filePath = event.input?.path;
     const hasPath = typeof filePath === "string" && filePath.trim().length > 0;
@@ -122,6 +181,14 @@ export default function guardExtension(pi: ExtensionAPI): void {
     );
     if (verdict.tier === "allow") return undefined;
     if (verdict.tier === "block") return deny();
+    if (guardMode === "auto") {
+      // Auto mode approves every question the classifier actually judged.
+      // When the classifier could not judge at all (outage, timeout, malformed
+      // answer) it fails closed like everywhere else: on autopilot there is no
+      // human to ask, so the command is refused rather than run unvetted.
+      if (verdict.classifierError) return deny();
+      return undefined;
+    }
 
     const decision = await askHuman(ctx, command, verdict);
     if (decision === "approve") return undefined;
