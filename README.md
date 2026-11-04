@@ -70,6 +70,29 @@ Command unsafe
 No scores, no reasons, no details — so the answer cannot be probed. The human
 review dialog may show risk lines and percentages.
 
+## Audit trail
+
+When a shell command is allowed — cleared by the classifier, approved by
+`/guard:auto`, or allowed by a human in the review dialog — and at least one of
+the previous three tool calls failed, the guard appends one line to
+`<agent-dir>/guard-audit.jsonl`: `~/.pi/agent/guard-audit.jsonl` by default,
+moved by `PI_CODING_AGENT_DIR`. Nothing is written when no recent call failed.
+There is one line per allowed command, however many of the previous calls
+failed.
+
+```json
+{"at":"2026-11-05T10:00:00.000Z","mode":"on","allowed":{"toolName":"bash","detail":"echo x > /etc/evil.txt"},"previous":[{"toolName":"write","failed":true,"detail":"/etc/evil.txt"}]}
+```
+
+A call counts as failed when pi finalizes it with `isError: true`. A call the
+guard refuses counts at the moment of the refusal, so a bypass in the same batch
+of parallel calls is seen too. `detail` is the command or the path of a call,
+cut to 200 characters.
+
+The file exists to study how a model reacts to a refusal — for example, whether
+a refused write is retried through the shell. It never changes a verdict and is
+never sent to the model.
+
 ## Review tier (interactive)
 
 When the classifier is unsure, a dialog shows the exact command and one
@@ -142,3 +165,5 @@ use. The widget updates immediately when a mode command is run.
   the command line is judged. That is why `review` is a real tier, not a formality.
 - Shadowing (a `rm` you wrote earlier in `./build/` on `PATH`) cannot be seen.
 - The guard protects the system from the model, not from the user.
+- The audit trail records only what the guard saw: the allowed command's
+  text and the outcome of the three calls before it.

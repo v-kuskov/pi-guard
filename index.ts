@@ -4,6 +4,7 @@ import { classifierFor, type ModelRegistryLike } from "./src/classifier.ts";
 import { AXES, ERROR_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
+import { AuditTrail } from "./src/audit.ts";
 
 const SHELL_TOOLS = ["bash", "powershell", "shell"];
 
@@ -48,9 +49,13 @@ interface Api {
   on(
     name: "tool_call",
     handler: (
-      event: { toolName: string; input: Record<string, unknown> },
+      event: { toolCallId: string; toolName: string; input: Record<string, unknown> },
       ctx: ToolCallCtx,
     ) => Promise<{ block: true; reason: string } | undefined>,
+  ): void;
+  on(
+    name: "tool_execution_end",
+    handler: (event: { toolCallId: string; toolName: string; isError: boolean }) => void,
   ): void;
   on(name: "session_start", handler: (event: unknown, ctx: CommandCtx & FooterContext) => void | Promise<void>): void;
   registerCommand(
@@ -79,10 +84,15 @@ function dangerLines(v: Verdict): string[] {
 
 export default function guardExtension(pi: ExtensionAPI): void {
   const guard = new CommandGuard();
+  const audit = new AuditTrail();
+  // Inputs of calls that are still running, so a finished call can be described in the audit.
+  const pendingInputs = new Map<string, unknown>();
+  // Calls this guard refused: noted at once, so a bypass in the same batch sees them.
+  const notedBlocks = new Set<string>();
 
   /** Current guard mode. "on" asks a human; "auto" approves every review-tier command; "off" checks nothing. */
   let guardMode: GuardMode = "on";
-  const deny = () => ({ block: true as const, reason: ERROR_MESSAGE });
+  const deny = (event: { toolCallId: string; toolName: string; input: unknown }) => block(event, ERROR_MESSAGE);
 
   const api = pi as unknown as Api;
 
@@ -142,25 +152,50 @@ export default function guardExtension(pi: ExtensionAPI): void {
     // running session and must not leak into a forked, resumed, or reloaded
     // one. This also makes the widget show the true starting mode.
     setMode("on");
+    audit.reset();
+    pendingInputs.clear();
+    notedBlocks.clear();
     // Install the widget up front so the current mode is visible from the start.
     installFooter(ctx);
   });
 
+  api.on("tool_execution_end", (event) => {
+    // A refused call was already noted when it was refused.
+    if (!notedBlocks.delete(event.toolCallId)) {
+      audit.record(event.toolName, pendingInputs.get(event.toolCallId), event.isError);
+    }
+    pendingInputs.delete(event.toolCallId);
+  });
+
+  /** Notes a refused call and returns the block result. */
+  function block(event: { toolCallId: string; toolName: string; input: unknown }, reason: string) {
+    notedBlocks.add(event.toolCallId);
+    audit.record(event.toolName, event.input, true);
+    return { block: true as const, reason };
+  }
+
+  /** Notes an allowed shell call and lets it run. */
+  const allowShell = (toolName: string, input: Record<string, unknown>) => {
+    audit.allowed(toolName, input, guardMode);
+    return undefined;
+  };
+
   api.on("tool_call", async (event, ctx) => {
     if (guardMode === "off") return undefined;
+    pendingInputs.set(event.toolCallId, event.input);
     const cwd = ctx.cwd ?? ctx.workingDirectory ?? process.cwd();
     const filePath = event.input?.path;
     const hasPath = typeof filePath === "string" && filePath.trim().length > 0;
     if (event.toolName === "read" && hasPath) {
       const reason = readBlockReason(filePath as string);
       if (reason) {
-        return { block: true as const, reason };
+        return block(event, reason);
       }
     }
     if ((event.toolName === "write" || event.toolName === "edit") && hasPath) {
       const reason = await writeBlockReason(filePath as string, cwd);
       if (reason) {
-        return { block: true as const, reason };
+        return block(event, reason);
       }
     }
     if (!SHELL_TOOLS.includes(event.toolName)) return undefined;
@@ -173,25 +208,25 @@ export default function guardExtension(pi: ExtensionAPI): void {
       cwd,
       classifierFor(ctx.modelRegistry, ctx.signal),
     );
-    if (verdict.tier === "allow") return undefined;
-    if (verdict.tier === "block") return deny();
+    if (verdict.tier === "allow") return allowShell(event.toolName, event.input);
+    if (verdict.tier === "block") return deny(event);
     if (guardMode === "auto") {
       // Auto mode approves every question the classifier actually judged.
       // When the classifier could not judge at all (outage, timeout, malformed
       // answer) it fails closed like everywhere else: on autopilot there is no
       // human to ask, so the command is refused rather than run unvetted.
-      if (verdict.classifierError) return deny();
-      return undefined;
+      if (verdict.classifierError) return deny(event);
+      return allowShell(event.toolName, event.input);
     }
 
     const decision = await askHuman(ctx, command, verdict);
-    if (decision === "allow") return undefined;
+    if (decision === "allow") return allowShell(event.toolName, event.input);
     if (decision === "allow-auto") {
       setMode("auto");
       requestRender?.();
-      return undefined;
+      return allowShell(event.toolName, event.input);
     }
-    return deny();
+    return deny(event);
   });
 
   async function askHuman(
