@@ -7,9 +7,11 @@ import { renderFooter, type FooterContext, type FooterData, type FooterTheme, ty
 
 const SHELL_TOOLS = ["bash", "powershell", "shell"];
 
-const APPROVE = "approve once";
-const APPROVE_ALL = "approve all review-tier commands this session";
-const DENY = "deny";
+const DIALOG_HEADER = "This action is potentially dangerous:";
+const ALLOW_ONCE = "Allow once";
+const ALLOW_AUTO = "Allow and switch to auto";
+const DENY_CHOICE = "Deny";
+const DIALOG_CHOICES = [ALLOW_ONCE, ALLOW_AUTO, DENY_CHOICE];
 
 const DIALOG_TIMEOUT_MS = 120_000;
 
@@ -64,17 +66,14 @@ function shellFor(toolName: string): Shell {
   return /power|pwsh/i.test(toolName) ? "powershell" : "bash";
 }
 
-function riskLines(v: Verdict): string[] {
-  const pct = (p: number) => `${Math.round(p * 100)}% likely`;
+function dangerLines(v: Verdict): string[] {
   const lines: string[] = [];
-  if (v.classifierError) lines.push("The classifier could not verify this command.");
-  for (const { field, risk } of AXES) {
-    const score = v[field];
-    if (score !== undefined && score >= REVIEW_THRESHOLD) {
-      lines.push(`${risk} (${pct(score)}).`);
-    }
-  }
-  if (!lines.length) lines.push("The classifier was unsure about this command.");
+  if (v.classifierError) lines.push("Danger: unknown (the classifier could not verify this command).");
+  const flagged = AXES.map(({ field, risk }) => ({ risk, score: v[field] }))
+    .filter((axis): axis is { risk: string; score: number } => typeof axis.score === "number" && axis.score >= REVIEW_THRESHOLD)
+    .sort((a, b) => b.score - a.score);
+  for (const { risk, score } of flagged) lines.push(`Danger: ${Math.round(score * 100)}% - ${risk}.`);
+  if (!lines.length) lines.push("Danger: unknown (the classifier was unsure about this command).");
   return lines;
 }
 
@@ -83,8 +82,6 @@ export default function guardExtension(pi: ExtensionAPI): void {
 
   /** Current guard mode. "on" asks a human; "auto" approves every review-tier command; "off" checks nothing. */
   let guardMode: GuardMode = "on";
-  /** One-shot "approve all review-tier commands this session" chosen in a review dialog ("on" mode only). */
-  let approveAllReview = false;
   const deny = () => ({ block: true as const, reason: ERROR_MESSAGE });
 
   const api = pi as unknown as Api;
@@ -122,9 +119,6 @@ export default function guardExtension(pi: ExtensionAPI): void {
 
   const setMode = (mode: GuardMode) => {
     guardMode = mode;
-    // An explicit mode switch makes the mode authoritative again: a leftover
-    // session-wide approval from a dialog must not outlive it.
-    approveAllReview = false;
   };
 
   const registerMode = (name: string, mode: GuardMode, message: string) => {
@@ -191,9 +185,10 @@ export default function guardExtension(pi: ExtensionAPI): void {
     }
 
     const decision = await askHuman(ctx, command, verdict);
-    if (decision === "approve") return undefined;
-    if (decision === "approve-all") {
-      approveAllReview = true;
+    if (decision === "allow") return undefined;
+    if (decision === "allow-auto") {
+      setMode("auto");
+      requestRender?.();
       return undefined;
     }
     return deny();
@@ -203,24 +198,27 @@ export default function guardExtension(pi: ExtensionAPI): void {
     ctx: ToolCallCtx,
     command: string,
     verdict: Verdict,
-  ): Promise<"approve" | "approve-all" | "deny"> {
-    if (approveAllReview) return "approve";
+  ): Promise<"allow" | "allow-auto" | "deny"> {
     const ui = ctx.ui;
     const message = [
-      "pi-guard: this command needs a human decision.",
+      DIALOG_HEADER,
+      "",
       command,
-      ...riskLines(verdict),
+      "",
+      ...dangerLines(verdict),
+      "",
+      ...DIALOG_CHOICES.map((choice) => `- ${choice}`),
     ].join("\n");
     try {
       if (ui?.select) {
-        const choice = await ui.select(message, [APPROVE, APPROVE_ALL, DENY], {
+        const choice = await ui.select(message, DIALOG_CHOICES, {
           timeout: DIALOG_TIMEOUT_MS,
         });
-        return choice === APPROVE ? "approve" : choice === APPROVE_ALL ? "approve-all" : "deny";
+        return choice === ALLOW_ONCE ? "allow" : choice === ALLOW_AUTO ? "allow-auto" : "deny";
       }
       if (ui?.confirm) {
         const ok = await ui.confirm("pi-guard", message, { timeout: DIALOG_TIMEOUT_MS });
-        return ok ? "approve" : "deny";
+        return ok ? "allow" : "deny";
       }
     } catch {
       return "deny";

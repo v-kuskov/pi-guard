@@ -51,28 +51,36 @@ function setup(scores: Scores | "fail" = SAFE) {
   return api;
 }
 
-function ctxWith(choice: "approve" | "approve-all" | "deny", scores: Scores | "fail" = SAFE) {
+function ctxWith(choice: "allow" | "allow-auto" | "deny", scores: Scores | "fail" = SAFE) {
   const calls: Array<{ message: string }> = [];
-  const pick = choice === "approve" ? 0 : choice === "approve-all" ? 1 : 2;
+  const pick = choice === "allow" ? 0 : choice === "allow-auto" ? 1 : 2;
+  let renders = 0;
   return {
     calls,
+    renders: () => renders,
     ctx: {
       cwd: "/project",
       modelRegistry: registryStub(scores),
       ui: {
         async select(message: string) {
           calls.push({ message });
-          return ["approve once", "approve all review-tier commands this session", "deny"][pick];
+          return ["Allow once", "Allow and switch to auto", "Deny"][pick];
         },
         async confirm(message: string) {
           calls.push({ message });
-          return choice === "approve";
+          return choice === "allow";
+        },
+        setFooter: (factory: ((tui: unknown, theme: unknown, footerData: unknown) => unknown) | undefined) => {
+          factory?.(
+            { requestRender: () => void renders++ },
+            { fg: (_color: string, text: string) => text },
+            { getGitBranch: () => null, getExtensionStatuses: () => new Map(), onBranchChange: () => () => {} },
+          );
         },
       },
     },
   };
 }
-
 test("non-shell tools pass through untouched", async () => {
   const api = setup();
   const h = api.handlers.get("tool_call")!;
@@ -84,7 +92,7 @@ test("a classifier block is refused with exactly Command unsafe", async () => {
   const h = setup(BLOCKING).handlers.get("tool_call")!;
   const r = (await h(
     { toolName: "bash", input: { command: "sudo rm -rf / --no-preserve-root" } },
-    ctxWith("approve", BLOCKING).ctx,
+    ctxWith("allow", BLOCKING).ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
   assert.equal(r.reason, "Command unsafe");
@@ -107,14 +115,27 @@ test("every command is judged by the classifier, so a former hard rule is now ju
   assert.equal(r, undefined, "the classifier cleared it; no rule refused it first");
 });
 
-test("review tier asks a human and shows the command with its risk", async () => {
+test("the review dialog shows the warning, the command, its risk, and the three choices", async () => {
   const h = setup(REVIEW).handlers.get("tool_call")!;
-  const { ctx, calls } = ctxWith("approve", REVIEW);
+  const { ctx, calls } = ctxWith("allow", REVIEW);
   const r = await h({ toolName: "bash", input: { command: "./run.sh --all" } }, ctx);
   assert.equal(r, undefined);
   assert.equal(calls.length, 1);
-  assert.match(calls[0].message, /\.\/run\.sh --all/);
-  assert.match(calls[0].message, /outside the working directory/);
+  assert.equal(
+    calls[0].message,
+    [
+      "This action is potentially dangerous:",
+      "",
+      "./run.sh --all",
+      "",
+      "Danger: 60% - May change things outside the working directory.",
+      "Danger: 60% - May make changes that are hard to undo.",
+      "",
+      "- Allow once",
+      "- Allow and switch to auto",
+      "- Deny",
+    ].join("\n"),
+  );
 
   const denied = (await h(
     { toolName: "bash", input: { command: "./second.sh" } },
@@ -126,7 +147,7 @@ test("review tier asks a human and shows the command with its risk", async () =>
 test("the review dialog shows the full command, however long", async () => {
   const h = setup(REVIEW).handlers.get("tool_call")!;
   const command = "echo " + "x".repeat(500);
-  const { ctx, calls } = ctxWith("approve", REVIEW);
+  const { ctx, calls } = ctxWith("allow", REVIEW);
   await h({ toolName: "bash", input: { command } }, ctx);
   assert.equal(calls.length, 1);
   assert.ok(calls[0].message.includes(command), "the dialog must show the whole command");
@@ -134,21 +155,28 @@ test("the review dialog shows the full command, however long", async () => {
 
 test("a classifier failure fails closed to review", async () => {
   const h = setup("fail").handlers.get("tool_call")!;
-  const { ctx, calls } = ctxWith("approve", "fail");
+  const { ctx, calls } = ctxWith("allow", "fail");
   await h({ toolName: "bash", input: { command: "./run.sh" } }, ctx);
   assert.equal(calls.length, 1, "an unreachable classifier still asks a human");
   assert.match(calls[0].message, /could not verify/);
 });
 
-test("approve-all covers later review-tier commands without dialogs", async () => {
-  const h = setup(REVIEW).handlers.get("tool_call")!;
-  const { ctx, calls } = ctxWith("approve-all", REVIEW);
+test("the middle choice switches to auto, so later review-tier commands ask nobody", async () => {
+  const api = setup(REVIEW);
+  const h = api.handlers.get("tool_call")!;
+  const { ctx, calls, renders } = ctxWith("allow-auto", REVIEW);
+  // The footer must exist for the repaint counter to be armed.
+  await api.handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+
   await h({ toolName: "bash", input: { command: "./run.sh" } }, ctx);
+  assert.equal(calls.length, 1, "the first command asks a human");
+  assert.equal(renders(), 1, "switching to auto repaints the footer widget");
+
   const r = await h(
     { toolName: "bash", input: { command: "./second.sh" } },
     ctxWith("deny", REVIEW).ctx,
   );
-  assert.equal(r, undefined);
+  assert.equal(r, undefined, "auto mode approves the question without a human");
   assert.equal(calls.length, 1);
 });
 
@@ -307,23 +335,20 @@ test("leaving auto mode restores the human dialog", async () => {
   assert.equal(calls.length, 1);
 });
 
-test("switching modes clears a prior approve-all chosen in a dialog", async () => {
+test("leaving auto after the dialog choice restores the human dialog", async () => {
   const api = setup(REVIEW);
   const h = api.handlers.get("tool_call")!;
-  // Pick "approve all review-tier commands this session" while in on mode.
-  await h({ toolName: "bash", input: { command: "./run.sh" } }, ctxWith("approve-all", REVIEW).ctx);
-  // Prove the session-wide approval is live: the next review-tier command
-  // passes with no dialog even though the human would deny.
+  // Pick "Allow and switch to auto" while in on mode.
+  await h({ toolName: "bash", input: { command: "./run.sh" } }, ctxWith("allow-auto", REVIEW).ctx);
+  // Prove auto is live: the next review-tier command passes with no dialog
+  // even though the human would deny.
   assert.equal(
     await h({ toolName: "bash", input: { command: "./middle.sh" } }, ctxWith("deny", REVIEW).ctx),
     undefined,
   );
 
-  const cmdCtx = { ui: { notify: () => {} } };
-  await api.commands.get("guard:auto")!("", cmdCtx);
-  await api.commands.get("guard:on")!("", cmdCtx);
+  await api.commands.get("guard:on")!("", { ui: { notify: () => {} } });
 
-  // The stale session-wide approval must not outlive an explicit mode switch.
   const { ctx, calls } = ctxWith("deny", REVIEW);
   const r = (await h({ toolName: "bash", input: { command: "./second.sh" } }, ctx)) as { block: boolean };
   assert.equal(r.block, true);

@@ -72,13 +72,28 @@ review dialog may show risk lines and percentages.
 
 ## Review tier (interactive)
 
-When the classifier is unsure, a dialog shows the exact command plus one plain
-line per flagged risk, and offers:
+When the classifier is unsure, a dialog shows the exact command and one
+`Danger: NN%` line per flagged risk, then the three choices:
 
-- approve once
-- approve all review-tier commands this session
-- deny (also chosen on Esc, after the 120s dialog timeout, or when no UI is
-  available)
+```
+This action is potentially dangerous:
+
+rm -rf ./build
+
+Danger: 60% - May change things outside the working directory.
+Danger: 60% - May make changes that are hard to undo.
+
+- Allow once
+- Allow and switch to auto
+- Deny
+```
+
+- **Allow once** runs this command only; the next one asks again.
+- **Allow and switch to auto** runs the command and switches the session to
+  auto mode, the same state as `/guard:auto`: later review-tier commands pass
+  without a dialog. `/guard:on` brings the dialog back.
+- **Deny** also happens on Esc, after the 120s dialog timeout, or when no UI is
+  available.
 
 The user's own `!` commands are never guarded. Nothing reports which commands
 were blocked or held.
@@ -99,9 +114,9 @@ Three modes, switched per session with a command:
   and the read/write/edit rules are not applied.
 
 Every switch is confirmed on the console with `Guard is now ON`, `Guard is now
-AUTO`, or `Guard is now OFF`. Switching modes also clears any leftover
-"approve all review-tier commands this session" choice from a dialog, so the
-mode you pick is authoritative. The state lives only in the running session and
+AUTO`, or `Guard is now OFF`. Choosing **Allow and switch to auto** in a review
+dialog is the same switch, so the widget follows it at once. The state lives
+only in the running session and
 is never saved: a forked, resumed, or reloaded session starts with the guard on
 again.
 
