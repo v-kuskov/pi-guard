@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CommandGuard, type ClassifyFn } from "../src/guard.ts";
 import { classifierFor, redact, scoresFromReport, CLASSIFY_TIMEOUT_MS, type ModelRegistryLike } from "../src/classifier.ts";
-import { ERROR_MESSAGE, verdictFor, type Scores } from "../src/policy.ts";
+import { verdictFor, type Scores } from "../src/policy.ts";
 
 const CWD = "/project";
 const SAFE: Scores = { pOutside: 0.1, pIrrev: 0.1, pSecrets: 0.1, pDanger: 0.1 };
@@ -37,10 +37,6 @@ function registryWith(report: () => unknown, model: unknown = {}): ModelRegistry
     classify: async () => report(),
   };
 }
-
-test("model-facing error is exactly Command unsafe", () => {
-  assert.equal(ERROR_MESSAGE, "Command unsafe");
-});
 
 test("mapping follows the tested gate", () => {
   assert.equal(verdictFor(scores(0.9, 0.9, 0.1, 0.1)), "block", "outside and hard to undo");

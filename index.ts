@@ -241,8 +241,6 @@ export default function guardExtension(pi: ExtensionAPI): void {
       command,
       "",
       ...dangerLines(verdict),
-      "",
-      ...DIALOG_CHOICES.map((choice) => `- ${choice}`),
     ].join("\n");
     try {
       if (ui?.select) {

@@ -96,7 +96,7 @@ never sent to the model.
 ## Review tier (interactive)
 
 When the classifier is unsure, a dialog shows the exact command and one
-`Danger: NN%` line per flagged risk, then the three choices:
+`Danger: NN%` line per flagged risk:
 
 ```
 This action is potentially dangerous:
@@ -105,11 +105,9 @@ rm -rf ./build
 
 Danger: 60% - May change things outside the working directory.
 Danger: 60% - May make changes that are hard to undo.
-
-- Allow once
-- Allow and switch to auto
-- Deny
 ```
+
+The three choices are labels of the picker, not part of that text:
 
 - **Allow once** runs this command only; the next one asks again.
 - **Allow and switch to auto** runs the command and switches the session to

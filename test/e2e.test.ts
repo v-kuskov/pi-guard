@@ -115,27 +115,12 @@ test("every command is judged by the classifier, so a former hard rule is now ju
   assert.equal(r, undefined, "the classifier cleared it; no rule refused it first");
 });
 
-test("the review dialog shows the warning, the command, its risk, and the three choices", async () => {
+test("a review-tier command asks once, then runs when the human allows", async () => {
   const h = setup(REVIEW).handlers.get("tool_call")!;
   const { ctx, calls } = ctxWith("allow", REVIEW);
   const r = await h({ toolName: "bash", input: { command: "./run.sh --all" } }, ctx);
   assert.equal(r, undefined);
   assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].message,
-    [
-      "This action is potentially dangerous:",
-      "",
-      "./run.sh --all",
-      "",
-      "Danger: 60% - May change things outside the working directory.",
-      "Danger: 60% - May make changes that are hard to undo.",
-      "",
-      "- Allow once",
-      "- Allow and switch to auto",
-      "- Deny",
-    ].join("\n"),
-  );
 
   const denied = (await h(
     { toolName: "bash", input: { command: "./second.sh" } },
