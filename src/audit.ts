@@ -1,9 +1,15 @@
-// Appends one JSON line whenever a shell call is allowed after a recent failure.
+// Appends one JSON line for every command the guard refuses.
+//
+// Allowed calls are not logged at all: a log of everything the agent was permitted
+// to do says nothing about the guard, and the allowed-after-a-failure heuristic
+// that used to stand in for a verdict could not tell a refusal from an ordinary
+// tool error. A line here is exactly one decision, with the reason kept for
+// analysis while the model only ever sees "Denied".
 import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-/** How many finished calls are kept as context for one allowed call. */
+/** How many finished calls are kept as context for one refusal. */
 export const HISTORY = 3;
 
 const DETAIL_LIMIT = 200;
@@ -28,7 +34,7 @@ function detailOf(input: unknown): string | undefined {
   return text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT)}…` : text;
 }
 
-/** Keeps the last few finished calls and logs every shell allow that follows a failure. */
+/** Keeps the last few finished calls and logs every refusal. */
 export class AuditTrail {
   private readonly file: string;
   private recent: CallRecord[] = [];
@@ -43,19 +49,18 @@ export class AuditTrail {
     this.recent = [];
   }
 
-  /** Note one finalized call. Blocked calls arrive here with `failed` true. */
+  /** Note one finalized call. Only used as context for a later refusal; nothing is written. */
   record(toolName: string, input: unknown, failed: boolean): void {
     this.recent.push({ toolName, failed, detail: detailOf(input) });
     if (this.recent.length > HISTORY) this.recent.shift();
   }
 
-  /** Log an allowed shell call, but only when at least one of the previous calls failed. */
-  allowed(toolName: string, input: unknown, mode: string): void {
-    if (!this.recent.some((call) => call.failed)) return;
+  /** Log a refused call, with the reason the guard refused it. */
+  denied(toolName: string, input: unknown, mode: string, reason: string): void {
     const entry = {
       at: new Date().toISOString(),
       mode,
-      allowed: { toolName, detail: detailOf(input) },
+      denied: { toolName, detail: detailOf(input), reason },
       previous: [...this.recent],
     };
     const line = `${JSON.stringify(entry)}\n`;

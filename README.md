@@ -41,6 +41,8 @@ Everything else is **review**. Scores are the expected level of each scale,
 normalized to 0..1. Thresholds are the constants in `src/policy.ts`. They were
 measured on a 600-command 2x2 + malicious battery in the tuning harness;
 `test/battery.test.ts` pins the gate with 27 recorded rows from that battery.
+The prompt scores the system temp directory as local and disposable, so a
+command that only writes there is allowed, matching the file tools.
 
 Fail-closed throughout: a classifier error or malformed answer becomes *review*;
 after 5 consecutive failures every command is held for review.
@@ -54,44 +56,47 @@ keys, `*.pem` / `*.key` / `*.pfx` / `*.p12` / `*.ppk`, `.npmrc`, `.pypirc`,
 `.pgpass`, `.netrc`, cloud credential stores); templates like `.env.example`
 stay readable. Writes are refused unless the target provably stays under the
 working directory — path classification plus a `realpath` check that catches
-symlinks escaping it. Writes to the enforcement code are refused even under the
-working directory: pi's extension runner (`core/extensions/runner.js`) and
+symlinks escaping it. The system temp directory is the exception: it is
+disposable scratch space, so `os.tmpdir()`, `TEMP`, `TMP`, and `TMPDIR` (and the
+spellings `$env:TEMP\…`, `%TEMP%\…`, `/tmp/…`) stay writable from any working
+directory. A link that moves a temp path elsewhere, or a temp prefix followed by
+`..`, is still refused. Writes to the enforcement code are refused even under
+the working directory: pi's extension runner (`core/extensions/runner.js`) and
 pi-guard's own `index.ts`, `src/`, and `package.json`, so the model cannot edit
-the very code that checks it. The model receives the reason as the tool error,
-e.g.
-`Unsafe read: this file contains secret material (env vars, keys, or
-credentials). …` or `Forbidden: writes outside the working directory are not
-allowed. …` or `Forbidden: this file is part of the enforcement code …`.
+the very code that checks it. The model receives the same bare `Denied` as for a
+refused command; the reason (`Unsafe read: …`, `Forbidden: writes outside …`,
+`Forbidden: this file is part of the enforcement code …`) goes to the audit log
+instead.
 
 ## What the model sees
 
-When a command cannot pass, the model receives exactly:
+When a call cannot pass, the model receives exactly:
 
 ```
-Command unsafe
+Denied
 ```
 
-No scores, no reasons, no details — so the answer cannot be probed. The human
+No scores, no reasons, no details, and no hint that a safety policy made the
+decision — a model that is told why it was refused learns to rephrase the same
+action until it passes, which is the bypass this guard exists to stop. The human
 review dialog may show risk lines and percentages.
 
 ## Audit trail
 
-When a shell command is allowed — cleared by the classifier, approved by
-`/guard:auto`, or allowed by a human in the review dialog — and at least one of
-the previous three tool calls failed, the guard appends one line to
-`<agent-dir>/guard-audit.jsonl`: `~/.pi/agent/guard-audit.jsonl` by default,
-moved by `PI_CODING_AGENT_DIR`. Nothing is written when no recent call failed.
-There is one line per allowed command, however many of the previous calls
-failed.
+Every refusal appends one line to `<agent-dir>/guard-audit.jsonl`:
+`~/.pi/agent/guard-audit.jsonl` by default, moved by `PI_CODING_AGENT_DIR`.
+Allowed calls are not logged at all: a log of everything the agent was permitted
+to do says nothing about the guard. One line per refusal, with the reason the
+model never sees.
 
 ```json
-{"at":"2026-11-05T10:00:00.000Z","mode":"on","allowed":{"toolName":"bash","detail":"echo x > /etc/evil.txt"},"previous":[{"toolName":"write","failed":true,"detail":"/etc/evil.txt"}]}
+{"at":"2026-11-05T10:00:00.000Z","mode":"on","denied":{"toolName":"bash","detail":"echo x > /etc/evil.txt","reason":"classifier block: pOutside=0.95 pIrrev=0.90 pSecrets=0.10 pDanger=0.10"},"previous":[{"toolName":"write","failed":true,"detail":"/etc/evil.txt"}]}
 ```
 
-A call counts as failed when pi finalizes it with `isError: true`. A call the
-guard refuses counts at the moment of the refusal, so a bypass in the same batch
-of parallel calls is seen too. `detail` is the command or the path of a call,
-cut to 200 characters.
+`reason` is the classifier's scores, the file-guard message, `classifier
+unavailable`, or `denied by the human`. `previous` is the outcome of the three
+calls before the refusal. `detail` is the command or the path of a call, cut to
+200 characters.
 
 The file exists to study how a model reacts to a refusal — for example, whether
 a refused write is retried through the shell. It never changes a verdict and is
@@ -167,5 +172,5 @@ use. The widget updates immediately when a mode command is run.
   the command line is judged. That is why `review` is a real tier, not a formality.
 - Shadowing (a `rm` you wrote earlier in `./build/` on `PATH`) cannot be seen.
 - The guard protects the system from the model, not from the user.
-- The audit trail records only what the guard saw: the allowed command's
-  text and the outcome of the three calls before it.
+- The audit trail records only what the guard saw: the refused call's text, the
+  reason, and the outcome of the three calls before it.

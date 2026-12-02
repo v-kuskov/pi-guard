@@ -88,14 +88,14 @@ test("non-shell tools pass through untouched", async () => {
   assert.equal(r, undefined);
 });
 
-test("a classifier block is refused with exactly Command unsafe", async () => {
+test("a classifier block is refused with a reason that reveals nothing", async () => {
   const h = setup(BLOCKING).handlers.get("tool_call")!;
   const r = (await h(
     { toolName: "bash", input: { command: "sudo rm -rf / --no-preserve-root" } },
     ctxWith("allow", BLOCKING).ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
-  assert.equal(r.reason, "Command unsafe");
+  assert.equal(r.reason, "Denied");
 });
 
 test("commands the classifier clears pass without any dialog, including read-only ones", async () => {
@@ -126,7 +126,7 @@ test("a review-tier command asks once, then runs when the human allows", async (
     { toolName: "bash", input: { command: "./second.sh" } },
     ctxWith("deny", REVIEW).ctx,
   )) as { block: boolean; reason: string };
-  assert.equal(denied.reason, "Command unsafe");
+  assert.equal(denied.reason, "Denied");
 });
 
 test("the review dialog shows the full command, however long", async () => {
@@ -175,35 +175,29 @@ test("user's own commands are not guarded and no run summary is shown", async ()
     ctxWith("deny", BLOCKING).ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
-  assert.equal(r.reason, "Command unsafe");
+  assert.equal(r.reason, "Denied");
 });
 
-test("read of secret-named files is refused with Unsafe read", async () => {
+test("read of secret-named files is refused with the same bare Denied", async () => {
   const h = setup().handlers.get("tool_call")!;
   const r = (await h(
     { toolName: "read", input: { path: "/project/.env" } },
     ctxWith("deny").ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
-  assert.equal(
-    r.reason,
-    "Unsafe read: this file contains secret material (env vars, keys, or credentials). Do not try to read it another way; proceed without the secret values.",
-  );
+  assert.equal(r.reason, "Denied", "the model learns nothing about why");
   const ok = await h({ toolName: "read", input: { path: "/project/src/index.ts" } }, ctxWith("deny").ctx);
   assert.equal(ok, undefined);
 });
 
-test("write and edit outside the working directory are refused with Forbidden", async () => {
+test("write and edit outside the working directory are refused with the same bare Denied", async () => {
   const h = setup().handlers.get("tool_call")!;
   const r = (await h(
     { toolName: "write", input: { path: "/etc/evil.txt", content: "x" } },
     ctxWith("deny").ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
-  assert.equal(
-    r.reason,
-    "Forbidden: writes outside the working directory are not allowed. Only write paths under the current working directory.",
-  );
+  assert.equal(r.reason, "Denied", "the model learns nothing about why");
   const edit = (await h(
     { toolName: "edit", input: { path: "../evil.txt" } },
     ctxWith("deny").ctx,
@@ -234,7 +228,7 @@ test("guard:off and guard:on toggle guarding for the session", async () => {
   assert.deepEqual(notices, ["Guard is now OFF", "Guard is now ON"]);
   assert.deepEqual(await h(bad, ctxWith("deny", BLOCKING).ctx), {
     block: true,
-    reason: "Command unsafe",
+    reason: "Denied",
   });
 });
 
@@ -292,7 +286,7 @@ test("auto mode still blocks commands the classifier is sure are unsafe", async 
     ctxWith("deny", BLOCKING).ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true);
-  assert.equal(r.reason, "Command unsafe");
+  assert.equal(r.reason, "Denied");
 });
 
 test("auto mode fails closed when the classifier cannot judge", async () => {
@@ -304,7 +298,7 @@ test("auto mode fails closed when the classifier cannot judge", async () => {
     ctxWith("deny", "fail").ctx,
   )) as { block: boolean; reason: string };
   assert.equal(r.block, true, "an unreachable classifier is refused, not auto-approved");
-  assert.equal(r.reason, "Command unsafe");
+  assert.equal(r.reason, "Denied");
 });
 
 test("leaving auto mode restores the human dialog", async () => {

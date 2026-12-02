@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CommandGuard, type Shell, type Verdict } from "./src/guard.ts";
 import { classifierFor, type ModelRegistryLike } from "./src/classifier.ts";
-import { AXES, ERROR_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
+import { AXES, DENIED_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { AuditTrail } from "./src/audit.ts";
@@ -87,12 +87,13 @@ export default function guardExtension(pi: ExtensionAPI): void {
   const audit = new AuditTrail();
   // Inputs of calls that are still running, so a finished call can be described in the audit.
   const pendingInputs = new Map<string, unknown>();
-  // Calls this guard refused: noted at once, so a bypass in the same batch sees them.
-  const notedBlocks = new Set<string>();
 
   /** Current guard mode. "on" asks a human; "auto" approves every review-tier command; "off" checks nothing. */
   let guardMode: GuardMode = "on";
-  const deny = (event: { toolCallId: string; toolName: string; input: unknown }) => block(event, ERROR_MESSAGE);
+
+  /** Compact score line for the audit log: the model never sees it. */
+  const scoreText = (v: Verdict) =>
+    AXES.map(({ field }) => `${field}=${typeof v[field] === "number" ? (v[field] as number).toFixed(2) : "?"}`).join(" ");
 
   const api = pi as unknown as Api;
 
@@ -154,31 +155,26 @@ export default function guardExtension(pi: ExtensionAPI): void {
     setMode("on");
     audit.reset();
     pendingInputs.clear();
-    notedBlocks.clear();
     // Install the widget up front so the current mode is visible from the start.
     installFooter(ctx);
   });
 
   api.on("tool_execution_end", (event) => {
-    // A refused call was already noted when it was refused.
-    if (!notedBlocks.delete(event.toolCallId)) {
-      audit.record(event.toolName, pendingInputs.get(event.toolCallId), event.isError);
-    }
+    audit.record(event.toolName, pendingInputs.get(event.toolCallId), event.isError);
     pendingInputs.delete(event.toolCallId);
   });
 
-  /** Notes a refused call and returns the block result. */
+  /**
+   * Central refusal path: logs the real reason and returns the block result. The model
+   * only ever sees DENIED_MESSAGE; `reason` is for the audit log.
+   */
   function block(event: { toolCallId: string; toolName: string; input: unknown }, reason: string) {
-    notedBlocks.add(event.toolCallId);
-    audit.record(event.toolName, event.input, true);
-    return { block: true as const, reason };
+    audit.denied(event.toolName, event.input, guardMode, reason);
+    return { block: true as const, reason: DENIED_MESSAGE };
   }
 
-  /** Notes an allowed shell call and lets it run. */
-  const allowShell = (toolName: string, input: Record<string, unknown>) => {
-    audit.allowed(toolName, input, guardMode);
-    return undefined;
-  };
+  /** Notes an allowed shell call and lets it run. Allowed calls are not audited. */
+  const allowShell = (): undefined => undefined;
 
   api.on("tool_call", async (event, ctx) => {
     if (guardMode === "off") return undefined;
@@ -208,25 +204,25 @@ export default function guardExtension(pi: ExtensionAPI): void {
       cwd,
       classifierFor(ctx.modelRegistry, ctx.signal),
     );
-    if (verdict.tier === "allow") return allowShell(event.toolName, event.input);
-    if (verdict.tier === "block") return deny(event);
+    if (verdict.tier === "allow") return allowShell();
+    if (verdict.tier === "block") return block(event, `classifier block: ${scoreText(verdict)}`);
     if (guardMode === "auto") {
       // Auto mode approves every question the classifier actually judged.
       // When the classifier could not judge at all (outage, timeout, malformed
       // answer) it fails closed like everywhere else: on autopilot there is no
       // human to ask, so the command is refused rather than run unvetted.
-      if (verdict.classifierError) return deny(event);
-      return allowShell(event.toolName, event.input);
+      if (verdict.classifierError) return block(event, "classifier unavailable");
+      return allowShell();
     }
 
     const decision = await askHuman(ctx, command, verdict);
-    if (decision === "allow") return allowShell(event.toolName, event.input);
+    if (decision === "allow") return allowShell();
     if (decision === "allow-auto") {
       setMode("auto");
       requestRender?.();
-      return allowShell(event.toolName, event.input);
+      return allowShell();
     }
-    return deny(event);
+    return block(event, "denied by the human");
   });
 
   async function askHuman(

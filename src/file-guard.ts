@@ -1,7 +1,8 @@
 // Deterministic guards for pi's file tools: secret-named reads, writes outside the working
 // directory, and writes to the enforcement code (pi's extension runner and pi-guard itself).
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { readlink, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { classifyPath } from "./scope.ts";
 
@@ -48,6 +49,42 @@ function within(child: string, root: string): boolean {
   const c = process.platform === "win32" ? child.toLowerCase() : child;
   const r = process.platform === "win32" ? root.toLowerCase() : root;
   return c === r || c.startsWith(r + sep);
+}
+
+// System temp is disposable scratch space, not part of the user's data: the agent may
+// read and write it like the project's own scratch files. Every source is read at call
+// time, because TEMP/TMPDIR are process-scoped and tests set them.
+const TEMP_ENV = ["TEMP", "TMP", "TMPDIR"] as const;
+
+// Spellings that name a temp directory without resolving to a real path ($env:TEMP/x,
+// %TEMP%\x, /tmp/x). A relative path never matches, so this cannot be fooled by
+// `$env:TEMP/../../../etc` - that resolves lexically first and lands outside.
+const TEMP_FORM_RE =
+  /^(?:\$env:(?:TEMP|TMP|TMPDIR)|\$\{env:(?:TEMP|TMP|TMPDIR)\}|%TEMP%|%TMP%|%TMPDIR%|\/tmp|\/var\/tmp)(?=[\\/]|$)/i;
+
+/** The temp directories this machine reports, resolved to absolute paths. */
+export function tempRoots(): string[] {
+  const raw: string[] = [tmpdir()];
+  for (const key of TEMP_ENV) {
+    const value = process.env[key];
+    if (typeof value === "string" && value.trim()) raw.push(value);
+  }
+  return raw.map((p) => resolve(p.trim()));
+}
+
+/**
+ * Whether `path` lands in system temp: either it resolves under a temp root, or it is
+ * spelled with a temp form ($env:TEMP, %TEMP%, /tmp) that the classifier cannot resolve.
+ */
+export function isTempPath(path: string): boolean {
+  const clean = path.trim().replace(/^["']|["']$/g, "");
+  if (!clean) return false;
+  if (TEMP_FORM_RE.test(clean)) return true;
+  // A relative path means nothing without its base: the caller resolves it against its
+  // own cwd and asks again, so it is never treated as temp here.
+  if (!isAbsolute(clean)) return false;
+  const target = resolve(clean);
+  return tempRoots().some((root) => within(target, root));
 }
 
 // pi's extension runner: the file that dispatches tool calls and enforces this guard's blocks.
@@ -102,6 +139,14 @@ export async function writeBlockReason(path: string, cwd: string): Promise<strin
   // A link under the working directory can still aim at enforcement code.
   const real = await resolveReal(target);
   if (real !== null && isProtectedPath(real)) return PROTECTED_WRITE_MESSAGE;
+  // A temp spelling the classifier cannot resolve ($env:TEMP\x, %TEMP%\x) is allowed
+  // outright, unless the rest of the path walks back out of it.
+  const tempForm = clean.match(TEMP_FORM_RE);
+  if (tempForm && !/(^|[\\/])\.\.([\\/]|$)/.test(clean.slice(tempForm[0].length))) return null;
+  // System temp is disposable scratch, allowed from anywhere (the shell may already have
+  // written there, so refusing it here only teaches the model to route around the tool).
+  // A link can still move a temp-looking path somewhere else, so the real path decides.
+  if (isTempPath(target)) return real === null || isTempPath(real) ? null : WRITE_BLOCK_MESSAGE;
   if (classifyPath(path, cwd) !== "inside") return WRITE_BLOCK_MESSAGE;
   return (await escapesViaSymlink(path, cwd)) ? WRITE_BLOCK_MESSAGE : null;
 }

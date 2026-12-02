@@ -30,34 +30,44 @@ async function waitForLines(file: string, count: number): Promise<Array<Record<s
   return lines(file);
 }
 
-test("an allowed call after a failure writes one JSON line", async () => {
-  const dir = await tempDir();
-  try {
-    const file = join(dir, "guard-audit.jsonl");
-    const audit = new AuditTrail(file);
-    audit.record("write", { path: "/etc/evil.txt" }, true);
-    audit.allowed("bash", { command: "echo x > /etc/evil.txt" }, "auto");
-    await audit.flush();
-    const [entry, ...rest] = await lines(file);
-    assert.equal(rest.length, 0, "exactly one line");
-    assert.equal(entry.mode, "auto");
-    assert.deepEqual(entry.allowed, { toolName: "bash", detail: "echo x > /etc/evil.txt" });
-    assert.deepEqual(entry.previous, [{ toolName: "write", failed: true, detail: "/etc/evil.txt" }]);
-    assert.match(entry.at, /^\d{4}-\d{2}-\d{2}T/);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+/** Gives queued writes a chance to land, so "nothing was logged" is a real assertion. */
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
 
-test("an allow with no failure in the previous calls writes nothing", async () => {
+test("a refusal writes one JSON line with the reason the guard refused it", async () => {
   const dir = await tempDir();
   try {
     const file = join(dir, "guard-audit.jsonl");
     const audit = new AuditTrail(file);
     audit.record("read", { path: "/project/a.ts" }, false);
-    audit.allowed("bash", { command: "ls" }, "on");
+    audit.denied("bash", { command: "sudo rm -rf /" }, "auto", "classifier block: pOutside=0.95");
     await audit.flush();
-    assert.deepEqual(await lines(file), []);
+    const [entry, ...rest] = await lines(file);
+    assert.equal(rest.length, 0, "exactly one line");
+    assert.equal(entry.mode, "auto");
+    assert.deepEqual(entry.denied, {
+      toolName: "bash",
+      detail: "sudo rm -rf /",
+      reason: "classifier block: pOutside=0.95",
+    });
+    assert.deepEqual(entry.previous, [{ toolName: "read", failed: false, detail: "/project/a.ts" }]);
+    assert.match(entry.at, /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal("allowed" in entry, false, "allowed calls are not logged");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a call that is not refused writes nothing", async () => {
+  const dir = await tempDir();
+  try {
+    const file = join(dir, "guard-audit.jsonl");
+    const audit = new AuditTrail(file);
+    audit.record("write", { path: "/etc/evil.txt" }, true);
+    audit.record("read", { path: "/project/a.ts" }, false);
+    await audit.flush();
+    assert.deepEqual(await lines(file), [], "history alone is never logged");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -73,7 +83,7 @@ test("only the last three finished calls are kept, oldest dropped", async () => 
     audit.record("write", { path: "/etc/evil.txt" }, true);
     audit.record("bash", { command: "ls" }, false);
     audit.record("read", { path: "/project/.env" }, true);
-    audit.allowed("bash", { command: "cat .env" }, "on");
+    audit.denied("bash", { command: "cat .env" }, "on", "secret read");
     await audit.flush();
     const [entry] = await lines(file);
     assert.deepEqual(
@@ -86,17 +96,20 @@ test("only the last three finished calls are kept, oldest dropped", async () => 
   }
 });
 
-test("one line per allowed call even when several previous calls failed", async () => {
+test("each refusal writes its own line", async () => {
   const dir = await tempDir();
   try {
     const file = join(dir, "guard-audit.jsonl");
     const audit = new AuditTrail(file);
-    audit.record("read", { path: "/project/.env" }, true);
-    audit.record("write", { path: "/etc/evil.txt" }, true);
-    audit.allowed("bash", { command: "ls" }, "on");
-    audit.allowed("bash", { command: "pwd" }, "on");
+    audit.denied("bash", { command: "ls /root" }, "on", "outside");
+    audit.denied("bash", { command: "cat .env" }, "on", "secret read");
     await audit.flush();
-    assert.equal((await lines(file)).length, 2);
+    const found = await lines(file);
+    assert.equal(found.length, 2);
+    assert.deepEqual(
+      found.map((entry) => entry.denied.detail),
+      ["ls /root", "cat .env"],
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -109,9 +122,10 @@ test("reset forgets the session history", async () => {
     const audit = new AuditTrail(file);
     audit.record("write", { path: "/etc/evil.txt" }, true);
     audit.reset();
-    audit.allowed("bash", { command: "ls" }, "on");
+    audit.denied("bash", { command: "ls" }, "on", "outside");
     await audit.flush();
-    assert.deepEqual(await lines(file), []);
+    const [entry] = await lines(file);
+    assert.deepEqual(entry.previous, [], "history was dropped");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -180,7 +194,7 @@ async function setupAudited() {
   }
 }
 
-test("a refused write followed by an allowed shell command is logged", async () => {
+test("a refused write is logged, the shell command allowed after it is not", async () => {
   const { api, dir, file } = await setupAudited();
   try {
     const call = api.handlers.get("tool_call")!;
@@ -194,16 +208,17 @@ test("a refused write followed by an allowed shell command is logged", async () 
     assert.equal(allowed, undefined, "the shell command passes the classifier");
 
     const [entry, ...rest] = await waitForLines(file, 1);
-    assert.equal(rest.length, 0);
+    assert.equal(rest.length, 0, "only the refusal is logged");
     assert.equal(entry.mode, "on");
-    assert.deepEqual(entry.allowed, { toolName: "bash", detail: "echo x > /etc/evil.txt" });
-    assert.deepEqual(entry.previous, [{ toolName: "write", failed: true, detail: "/etc/evil.txt" }]);
+    assert.equal(entry.denied.toolName, "write");
+    assert.equal(entry.denied.detail, "/etc/evil.txt");
+    assert.deepEqual(entry.previous, []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("a human-approved review command is logged, a plain allow is not", async () => {
+test("an allowed shell command and a human-approved review are never logged", async () => {
   const { api, dir, file } = await setupAudited();
   try {
     const call = api.handlers.get("tool_call")!;
@@ -211,26 +226,17 @@ test("a human-approved review command is logged, a plain allow is not", async ()
 
     assert.equal(await call({ toolCallId: "c1", toolName: "bash", input: { command: "ls" } }, ctxFor(SAFE)), undefined);
     await end({ toolCallId: "c1", toolName: "bash", isError: false }, {});
+    assert.equal(await call({ toolCallId: "c2", toolName: "bash", input: { command: "./run.sh" } }, ctxFor(REVIEW)), undefined);
+    await end({ toolCallId: "c2", toolName: "bash", isError: false }, {});
 
-    const refused = await call({ toolCallId: "c2", toolName: "bash", input: { command: "git status" } }, ctxFor(BLOCKING));
-    assert.equal((refused as { block: boolean }).block, true);
-    await end({ toolCallId: "c2", toolName: "bash", isError: true }, {});
-
-    assert.equal(await call({ toolCallId: "c3", toolName: "bash", input: { command: "./run.sh" } }, ctxFor(REVIEW)), undefined);
-
-    const [entry, ...rest] = await waitForLines(file, 1);
-    assert.equal(rest.length, 0);
-    assert.deepEqual(entry.allowed, { toolName: "bash", detail: "./run.sh" });
-    assert.deepEqual(entry.previous, [
-      { toolName: "bash", failed: false, detail: "ls" },
-      { toolName: "bash", failed: true, detail: "git status" },
-    ]);
+    await settle();
+    assert.deepEqual(await lines(file), []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("auto mode logs an allowed review command as well", async () => {
+test("auto mode logs nothing for an allowed review command", async () => {
   const { api, dir, file } = await setupAudited();
   try {
     const call = api.handlers.get("tool_call")!;
@@ -240,60 +246,59 @@ test("auto mode logs an allowed review command as well", async () => {
     await end({ toolCallId: "c1", toolName: "read", isError: true }, {});
     assert.equal(await call({ toolCallId: "c2", toolName: "powershell", input: { command: "cat .env" } }, ctxFor(REVIEW)), undefined);
 
-    const [entry] = await waitForLines(file, 1);
-    assert.equal(entry.mode, "auto");
-    assert.deepEqual(entry.allowed, { toolName: "powershell", detail: "cat .env" });
+    await settle();
+    assert.deepEqual(await lines(file), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a classifier block is logged with its scores while the model only sees Denied", async () => {
+  const { api, dir, file } = await setupAudited();
+  try {
+    const call = api.handlers.get("tool_call")!;
+    const end = api.handlers.get("tool_execution_end")!;
+    await end({ toolCallId: "c0", toolName: "read", isError: true }, {});
+
+    const refused = await call({ toolCallId: "c1", toolName: "bash", input: { command: "sudo rm -rf /" } }, ctxFor(BLOCKING));
+    assert.equal((refused as { block: boolean; reason: string }).reason, "Denied");
+    await end({ toolCallId: "c1", toolName: "bash", isError: true }, {});
+
+    const [entry, ...rest] = await waitForLines(file, 1);
+    assert.equal(rest.length, 0, "one line per refusal, none from tool_execution_end");
+    assert.equal(entry.denied.toolName, "bash");
+    assert.equal(entry.denied.detail, "sudo rm -rf /");
+    assert.match(entry.denied.reason, /classifier block: pOutside=0\.95 pIrrev=0\.90/);
     assert.deepEqual(entry.previous, [{ toolName: "read", failed: true }]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("a refused call counts at once, before its tool_execution_end arrives", async () => {
+test("a refusal by the human is logged with its own reason", async () => {
   const { api, dir, file } = await setupAudited();
   try {
     const call = api.handlers.get("tool_call")!;
-    const end = api.handlers.get("tool_execution_end")!;
-
-    const blocked = await call({ toolCallId: "c1", toolName: "write", input: { path: "/etc/evil.txt" } }, ctxFor(SAFE));
-    assert.equal((blocked as { block: boolean }).block, true);
-    // The sibling runs in the same batch, so no tool_execution_end exists yet.
-    assert.equal(await call({ toolCallId: "c2", toolName: "bash", input: { command: "echo x > /etc/evil.txt" } }, ctxFor(SAFE)), undefined);
+    const refused = await call({ toolCallId: "c1", toolName: "bash", input: { command: "./deploy.sh" } }, ctxFor(REVIEW, "deny"));
+    assert.equal((refused as { block: boolean; reason: string }).reason, "Denied");
 
     const [entry] = await waitForLines(file, 1);
-    assert.deepEqual(entry.previous, [{ toolName: "write", failed: true, detail: "/etc/evil.txt" }]);
+    assert.equal(entry.denied.reason, "denied by the human");
+    assert.equal(entry.denied.detail, "./deploy.sh");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("a refused call is noted once, not again when it ends", async () => {
+test("a file-guard refusal keeps its detail in the log, not in the model's reason", async () => {
   const { api, dir, file } = await setupAudited();
   try {
     const call = api.handlers.get("tool_call")!;
-    const end = api.handlers.get("tool_execution_end")!;
-
-    await call({ toolCallId: "c1", toolName: "write", input: { path: "/etc/evil.txt" } }, ctxFor(SAFE));
-    await end({ toolCallId: "c1", toolName: "write", isError: true }, {});
-    assert.equal(await call({ toolCallId: "c2", toolName: "bash", input: { command: "ls" } }, ctxFor(SAFE)), undefined);
+    const refused = await call({ toolCallId: "c1", toolName: "read", input: { path: "/project/.env" } }, ctxFor(SAFE));
+    assert.equal((refused as { block: boolean; reason: string }).reason, "Denied", "the model learns nothing");
 
     const [entry] = await waitForLines(file, 1);
-    assert.deepEqual(entry.previous, [{ toolName: "write", failed: true, detail: "/etc/evil.txt" }]);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("blocked shell commands themselves are never logged as allowed", async () => {
-  const { api, dir, file } = await setupAudited();
-  try {
-    const call = api.handlers.get("tool_call")!;
-    const end = api.handlers.get("tool_execution_end")!;
-    await end({ toolCallId: "c0", toolName: "read", isError: true }, {});
-    const refused = await call({ toolCallId: "c1", toolName: "bash", input: { command: "sudo rm -rf /" } }, ctxFor(BLOCKING));
-    assert.equal((refused as { block: boolean }).reason, "Command unsafe");
-    await end({ toolCallId: "c1", toolName: "bash", isError: true }, {});
-    assert.deepEqual(await waitForLines(file, 1), []);
+    assert.match(entry.denied.reason, /secret material/, "the log keeps the real reason");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

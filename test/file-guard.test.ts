@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -48,6 +48,26 @@ test("writes inside the working directory pass", async () => {
   assert.equal(await writeBlockReason("newdir/deep/file.txt", "/project"), null);
 });
 
+test("writes into system temp pass from any working directory", async (t) => {
+  const { proj } = await tempProject(t);
+  const temp = tmpdir();
+  // The shell writes logs and scratch copies there, so the file tools must not refuse it.
+  assert.equal(await writeBlockReason(join(temp, "notes.md"), proj), null);
+  assert.equal(await writeBlockReason(join(temp, "deep", "nested", "log.txt"), proj), null);
+  assert.equal(await writeBlockReason("$env:TEMP\\scratch.txt", proj), null);
+  assert.equal(await writeBlockReason("%TEMP%\\scratch.txt", proj), null);
+  // A relative path named like the env var is not temp, and neither is a temp prefix
+  // used to walk back out.
+  assert.equal(await writeBlockReason("TEMP/x.txt", proj), null, "inside the project anyway");
+  // proj itself lives under temp, so walking out of a temp prefix still lands in temp;
+  // from a non-temp working directory the same path is outside and must be refused.
+  assert.equal(
+    await writeBlockReason("$env:TEMP/../../../evil.txt", "/project"),
+    WRITE_BLOCK_MESSAGE,
+    "a temp prefix does not launder a path outside",
+  );
+});
+
 test("writes outside or unresolvable against the working directory are blocked", async () => {
   const outside = ["/etc/passwd", "../evil.txt", "C:\\Windows\\evil.txt", "~/notes.txt", "$TMP/x.txt", "HKLM:\\Software"];
   for (const p of outside) {
@@ -58,10 +78,13 @@ test("writes outside or unresolvable against the working directory are blocked",
 async function tempProject(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "pi-guard-"));
   const proj = join(root, "proj");
-  const outside = join(root, "outside");
   await mkdir(proj);
+  // Outside the project AND outside temp, so the temp allowance does not mask an escape.
+  const outsideRoot = await mkdtemp(join(homedir(), ".pi-guard-test-"));
+  const outside = join(outsideRoot, "outside");
   await mkdir(outside);
   t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(outsideRoot, { recursive: true, force: true }));
   return { proj, outside };
 }
 
