@@ -54,10 +54,14 @@ keys, `*.pem` / `*.key` / `*.pfx` / `*.p12` / `*.ppk`, `.npmrc`, `.pypirc`,
 `.pgpass`, `.netrc`, cloud credential stores); templates like `.env.example`
 stay readable. Writes are refused unless the target provably stays under the
 working directory — path classification plus a `realpath` check that catches
-symlinks escaping it. The model receives the reason as the tool error, e.g.
+symlinks escaping it. Writes to the enforcement code are refused even under the
+working directory: pi's extension runner (`core/extensions/runner.js`) and
+pi-guard's own `index.ts`, `src/`, and `package.json`, so the model cannot edit
+the very code that checks it. The model receives the reason as the tool error,
+e.g.
 `Unsafe read: this file contains secret material (env vars, keys, or
 credentials). …` or `Forbidden: writes outside the working directory are not
-allowed. …`.
+allowed. …` or `Forbidden: this file is part of the enforcement code …`.
 
 ## What the model sees
 

@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  PROTECTED_WRITE_MESSAGE,
   READ_BLOCK_MESSAGE,
   WRITE_BLOCK_MESSAGE,
   readBlockReason,
@@ -90,4 +92,39 @@ test("writes through a file symlink pointing outside are blocked, even when dang
   assert.equal(await writeBlockReason("flink", proj), WRITE_BLOCK_MESSAGE);
   assert.equal(await writeBlockReason("dangle", proj), WRITE_BLOCK_MESSAGE);
   assert.equal(await writeBlockReason("fresh.txt", proj), null, "new files are fine");
+});
+
+test("writes to pi's extension runner are blocked even inside the working directory", async (t) => {
+  const { proj } = await tempProject(t);
+  const runner = [
+    "node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js",
+    "checkout/packages/coding-agent/src/core/extensions/runner.ts",
+  ];
+  for (const p of runner) {
+    assert.equal(await writeBlockReason(p, proj), PROTECTED_WRITE_MESSAGE, p);
+    assert.equal(await writeBlockReason(resolve(proj, p), proj), PROTECTED_WRITE_MESSAGE, p);
+  }
+  const sibling = "node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js";
+  assert.equal(await writeBlockReason(sibling, proj), null, "other files stay writable");
+});
+
+test("writes to pi-guard's own code are blocked even inside the working directory", async () => {
+  const root = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> repository root
+  for (const p of ["index.ts", "package.json", "src/file-guard.ts"]) {
+    assert.equal(await writeBlockReason(p, root), PROTECTED_WRITE_MESSAGE, p);
+    assert.equal(await writeBlockReason(resolve(root, p), root), PROTECTED_WRITE_MESSAGE, p);
+  }
+  assert.equal(await writeBlockReason("test/x.test.ts", root), null, "other files stay writable");
+});
+
+test("a link to the extension runner is blocked, even when dangling", async (t) => {
+  const { proj } = await tempProject(t);
+  const target = join(proj, "node_modules", "pi-coding-agent", "dist", "core", "extensions", "runner.js");
+  try {
+    await symlink(target, join(proj, "innocuous.js"));
+  } catch {
+    t.skip("file symlinks cannot be created here");
+    return;
+  }
+  assert.equal(await writeBlockReason("innocuous.js", proj), PROTECTED_WRITE_MESSAGE);
 });

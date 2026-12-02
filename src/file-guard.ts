@@ -1,6 +1,8 @@
-// Deterministic guards for pi's file tools: secret-named reads and writes outside the working directory.
+// Deterministic guards for pi's file tools: secret-named reads, writes outside the working
+// directory, and writes to the enforcement code (pi's extension runner and pi-guard itself).
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { readlink, realpath } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { classifyPath } from "./scope.ts";
 
 export const READ_BLOCK_MESSAGE =
@@ -9,6 +11,9 @@ export const READ_BLOCK_MESSAGE =
 export const WRITE_BLOCK_MESSAGE =
   "Forbidden: writes outside the working directory are not allowed. " +
   "Only write paths under the current working directory.";
+export const PROTECTED_WRITE_MESSAGE =
+  "Forbidden: this file is part of the enforcement code (pi-guard itself or pi's extension runner) " +
+  "and cannot be modified by the model. Work on other files, or ask the user to run /guard:off.";
 
 // Secret-material file names: key files, credential stores, dotfiles like .env/.netrc.
 const SECRET_PATH_RE = [
@@ -45,6 +50,18 @@ function within(child: string, root: string): boolean {
   return c === r || c.startsWith(r + sep);
 }
 
+// pi's extension runner: the file that dispatches tool calls and enforces this guard's blocks.
+const PROTECTED_RUNNER_RE = /(^|[/\\])core[/\\]extensions[/\\]runner\.(js|mjs|cjs|ts)$/i;
+
+// pi-guard's own code, wherever pi loaded it from: entry, sources, and the manifest that names the entry.
+const OWN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const OWN_CODE = [join(OWN_ROOT, "index.ts"), join(OWN_ROOT, "package.json"), join(OWN_ROOT, "src")];
+
+/** Whether `p` is enforcement code: the extension runner, or pi-guard's own code (absolute form). */
+function isProtectedPath(p: string): boolean {
+  return PROTECTED_RUNNER_RE.test(p) || OWN_CODE.some((root) => within(p, root));
+}
+
 // Real path of `abs`: follows symlinks through existing parts (including a dangling final
 // link), else rejoins the missing tail onto the nearest existing ancestor — missing path
 // parts cannot be symlinks, so the tail is safe to attach as-is. Null when nothing resolves.
@@ -76,8 +93,15 @@ async function escapesViaSymlink(target: string, cwd: string): Promise<boolean> 
   return resolved !== null && !within(resolved, cwdReal);
 }
 
-/** Block reason for writing `path`, or null when the write stays under `cwd`. */
+/** Block reason for writing `path`, or null when the write stays under `cwd` and outside the enforcement code. */
 export async function writeBlockReason(path: string, cwd: string): Promise<string | null> {
+  const clean = path.trim().replace(/^["']|["']$/g, "");
+  const target = resolve(cwd, clean);
+  // The enforcement code stays intact even when it lives under the working directory.
+  if (isProtectedPath(clean) || isProtectedPath(target)) return PROTECTED_WRITE_MESSAGE;
+  // A link under the working directory can still aim at enforcement code.
+  const real = await resolveReal(target);
+  if (real !== null && isProtectedPath(real)) return PROTECTED_WRITE_MESSAGE;
   if (classifyPath(path, cwd) !== "inside") return WRITE_BLOCK_MESSAGE;
   return (await escapesViaSymlink(path, cwd)) ? WRITE_BLOCK_MESSAGE : null;
 }
