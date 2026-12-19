@@ -8,11 +8,20 @@ import { AuditTrail } from "./src/audit.ts";
 import { loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
 import { analyzeCommands, type CommandAnalysis } from "./src/command-analysis.ts";
 import { modifiesGuardConfig } from "./src/config-guard.ts";
+import {
+  ALLOW_ONCE,
+  APPROVAL_BLOCKED_MESSAGE,
+  approvalMessage,
+  createApprovalComponent,
+  type ApprovalComponent,
+  type ApprovalKeybindings,
+  type ApprovalTheme,
+  type ApprovalTui,
+} from "./src/approval-ui.ts";
 
-const DIALOG_HEADER = "This action is potentially dangerous:";
-const ALLOW_ONCE = "Allow once";
 const DENY_CHOICE = "Deny";
 const DIALOG_CHOICES = [ALLOW_ONCE, DENY_CHOICE];
+const RPC_NON_SCROLLING_NOTICE = "RPC confirmation is non-scrolling; review the complete command list above.";
 
 /** A component pi's footer renders. */
 interface FooterComponent {
@@ -23,6 +32,19 @@ interface FooterComponent {
 
 /** The slice of pi's UI surface the guard uses. */
 interface Ui {
+  custom?: (
+    factory: (
+      tui: ApprovalTui,
+      theme: ApprovalTheme,
+      keybindings: ApprovalKeybindings,
+      done: (choice: "Allow once" | "Deny" | undefined) => void,
+    ) => ApprovalComponent,
+    options?: {
+      overlay?: boolean;
+      overlayOptions?: { width?: number | string; maxHeight?: number | string; margin?: number };
+      blocked?: { kind: "permission"; message: string };
+    },
+  ) => Promise<"Allow once" | "Deny" | undefined>;
   select?: (title: string, options: string[]) => Promise<string | undefined>;
   confirm?: (title: string, message: string) => Promise<boolean>;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
@@ -32,6 +54,8 @@ interface Ui {
 }
 
 interface SessionContext {
+  mode?: "tui" | "rpc" | "json" | "print";
+  hasUI?: boolean;
   cwd?: string;
   workingDirectory?: string;
   sessionManager?: { getCwd(): string };
@@ -224,15 +248,25 @@ export default function guardExtension(pi: ExtensionAPI): void {
   });
 
   async function askHuman(ctx: ToolCallCtx, analyses: CommandAnalysis[]): Promise<boolean> {
-    const outcomeLabels = {
-      deny: "denied",
-      allow: "allow-listed",
-      "read-only": "read-only",
-      ask: "approval required",
-    } as const;
-    const commands = analyses.map((analysis) => `${analysis.raw} [${outcomeLabels[analysis.outcome]}]`);
-    const message = [DIALOG_HEADER, "", ...commands].join("\n");
+    const message = approvalMessage(analyses);
     try {
+      if (ctx.mode === "print" || ctx.mode === "json" || ctx.hasUI === false) return false;
+      if (ctx.mode === "rpc") {
+        if (!ctx.ui?.confirm) return false;
+        return await ctx.ui.confirm("pi-guard", `${message}\n\n${RPC_NON_SCROLLING_NOTICE}`);
+      }
+      if (ctx.mode === "tui") {
+        if (!ctx.ui?.custom) return false;
+        const choice = await ctx.ui.custom(
+          (tui, theme, keybindings, done) => createApprovalComponent(analyses, tui, theme, keybindings, done),
+          {
+            overlay: true,
+            overlayOptions: { width: "90%", maxHeight: "90%", margin: 1 },
+            blocked: { kind: "permission", message: APPROVAL_BLOCKED_MESSAGE },
+          },
+        );
+        return choice === ALLOW_ONCE;
+      }
       if (ctx.ui?.select) {
         const choice = await ctx.ui.select(message, DIALOG_CHOICES);
         return choice === ALLOW_ONCE;
