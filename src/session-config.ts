@@ -15,7 +15,7 @@ export interface LoadedGuardConfig extends GuardConfig {
 const EMPTY_CONFIG: GuardConfig = { allow: [], deny: [] };
 
 /** The only two configuration locations; a root-level guard.json is deliberately absent. */
-function guardConfigPaths(cwd: string): { project: string; user: string } {
+export function guardConfigPaths(cwd: string): { project: string; user: string } {
   const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
   return {
     project: join(cwd, ".pi", "guard.json"),

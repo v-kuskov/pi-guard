@@ -1,12 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { DENIED_MESSAGE } from "./src/policy.ts";
-import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
+import { WRITE_BLOCK_MESSAGE, readBlockReason, writeBlockReason } from "./src/file-guard.ts";
 import { splitRawCommands } from "./src/raw-commands.ts";
 import { shellRuleFor, type ShellRule } from "./src/shell-rules.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { AuditTrail } from "./src/audit.ts";
 import { loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
 import { analyzeCommands, type CommandAnalysis } from "./src/command-analysis.ts";
+import { modifiesGuardConfig } from "./src/config-guard.ts";
 
 const DIALOG_HEADER = "This action is potentially dangerous:";
 const ALLOW_ONCE = "Allow once";
@@ -194,6 +195,10 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if ((event.toolName === "write" || event.toolName === "edit") && hasPath) {
       const reason = await writeBlockReason(filePath as string, cwd);
       if (reason) {
+        if (reason === WRITE_BLOCK_MESSAGE) {
+          audit.denied(event.toolName, event.input, guardMode, reason);
+          return { block: true as const, reason };
+        }
         return block(event, reason);
       }
     }
@@ -201,6 +206,7 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if (config.invalid) return block(event, "invalid guard configuration");
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
+    if (modifiesGuardConfig(command, cwd)) return block(event, "guard configuration modification");
 
     // Existing ownership refusals remain until their dedicated removal ticket.
     const rule = shellRuleFor(command, cwd);
