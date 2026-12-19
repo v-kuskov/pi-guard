@@ -5,6 +5,7 @@ import { splitRawCommands } from "./src/raw-commands.ts";
 import { shellRuleFor, type ShellRule } from "./src/shell-rules.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { AuditTrail } from "./src/audit.ts";
+import { commandPolicyDecision, loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
 
 const DIALOG_HEADER = "This action is potentially dangerous:";
 const ALLOW_ONCE = "Allow once";
@@ -28,15 +29,16 @@ interface Ui {
   ) => void;
 }
 
-interface ToolCallCtx {
+interface SessionContext {
   cwd?: string;
   workingDirectory?: string;
+  sessionManager?: { getCwd(): string };
   ui?: Ui;
 }
 
-interface CommandCtx {
-  ui?: Ui;
-}
+interface ToolCallCtx extends SessionContext {}
+
+interface CommandCtx extends SessionContext {}
 
 interface Api {
   on(
@@ -67,8 +69,19 @@ export default function guardExtension(pi: ExtensionAPI): void {
 
   /** Current guard mode. "on" asks a human; "off" checks nothing. */
   let guardMode: GuardMode = "on";
+  let sessionCwd = process.cwd();
+  let config: LoadedGuardConfig = { allow: [], deny: [], invalid: false };
 
   const api = pi as unknown as Api;
+
+  const contextCwd = (ctx: SessionContext) =>
+    ctx.cwd ?? ctx.workingDirectory ?? ctx.sessionManager?.getCwd() ?? sessionCwd;
+
+  const reloadConfig = async (ctx: SessionContext) => {
+    sessionCwd = contextCwd(ctx);
+    config = await loadGuardConfig(sessionCwd);
+    return config;
+  };
 
   // --- Footer widget: shows the guard mode on the same line as the context size ---
 
@@ -120,11 +133,25 @@ export default function guardExtension(pi: ExtensionAPI): void {
   registerMode("on", "on", "Guard is now ON");
   registerMode("off", "off", "Guard is now OFF");
 
+  api.registerCommand("guard:reload", {
+    description: "Reload project and user guard configuration",
+    handler: async (_args, ctx) => {
+      const loaded = await reloadConfig(ctx);
+      reportState(
+        ctx,
+        loaded.invalid
+          ? "Guard configuration is invalid; all bash is blocked until it is fixed and reloaded"
+          : "Guard configuration reloaded",
+      );
+    },
+  });
+
   api.on("session_start", async (_event, ctx) => {
     // Every session starts with the guard on: the mode lives only in the
     // running session and must not leak into a forked, resumed, or reloaded
     // one. This also makes the widget show the true starting mode.
     setMode("on");
+    await reloadConfig(ctx);
     audit.reset();
     pendingInputs.clear();
     // Install the widget up front so the current mode is visible from the start.
@@ -154,7 +181,7 @@ export default function guardExtension(pi: ExtensionAPI): void {
   api.on("tool_call", async (event, ctx) => {
     if (guardMode === "off") return undefined;
     pendingInputs.set(event.toolCallId, event.input);
-    const cwd = ctx.cwd ?? ctx.workingDirectory ?? process.cwd();
+    const cwd = contextCwd(ctx);
     const filePath = event.input?.path;
     const hasPath = typeof filePath === "string" && filePath.trim().length > 0;
     if (event.toolName === "read" && hasPath) {
@@ -170,13 +197,20 @@ export default function guardExtension(pi: ExtensionAPI): void {
       }
     }
     if (event.toolName !== "bash") return undefined;
+    if (config.invalid) return block(event, "invalid guard configuration");
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
 
+    // Existing ownership refusals remain until their dedicated removal ticket.
     const rule = shellRuleFor(command, cwd);
     if (rule) return refuse(event, rule);
 
-    const approved = await askHuman(ctx, splitRawCommands(command));
+    const commands = splitRawCommands(command);
+    const decisions = commands.map((rawCommand) => commandPolicyDecision(rawCommand, config));
+    if (decisions.includes("deny")) return block(event, "denied by guard configuration");
+    if (decisions.every((decision) => decision === "allow")) return undefined;
+
+    const approved = await askHuman(ctx, commands);
     return approved ? undefined : block(event, "denied by the human");
   });
 
