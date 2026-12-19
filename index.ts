@@ -1,10 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DENIED_MESSAGE } from "./src/policy.ts";
 import { WRITE_BLOCK_MESSAGE, readBlockReason, writeBlockReason } from "./src/file-guard.ts";
 import { splitRawCommands } from "./src/raw-commands.ts";
-import { shellRuleFor, type ShellRule } from "./src/shell-rules.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
-import { AuditTrail } from "./src/audit.ts";
 import { loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
 import { analyzeCommands, type CommandAnalysis } from "./src/command-analysis.ts";
 import { modifiesGuardConfig } from "./src/config-guard.ts";
@@ -19,6 +16,7 @@ import {
   type ApprovalTui,
 } from "./src/approval-ui.ts";
 
+const DENIED_MESSAGE = "Denied";
 const DENY_CHOICE = "Deny";
 const DIALOG_CHOICES = [ALLOW_ONCE, DENY_CHOICE];
 const RPC_NON_SCROLLING_NOTICE = "RPC confirmation is non-scrolling; review the complete command list above.";
@@ -74,10 +72,6 @@ interface Api {
       ctx: ToolCallCtx,
     ) => Promise<{ block: true; reason: string } | undefined>,
   ): void;
-  on(
-    name: "tool_execution_end",
-    handler: (event: { toolCallId: string; toolName: string; isError: boolean }) => void,
-  ): void;
   on(name: "session_start", handler: (event: unknown, ctx: CommandCtx & FooterContext) => void | Promise<void>): void;
   registerCommand(
     name: string,
@@ -89,10 +83,6 @@ interface Api {
 }
 
 export default function guardExtension(pi: ExtensionAPI): void {
-  const audit = new AuditTrail();
-  // Inputs of calls that are still running, so a finished call can be described in the audit.
-  const pendingInputs = new Map<string, unknown>();
-
   /** Current guard mode. "on" asks a human; "off" checks nothing. */
   let guardMode: GuardMode = "on";
   let sessionCwd = process.cwd();
@@ -178,73 +168,46 @@ export default function guardExtension(pi: ExtensionAPI): void {
     // one. This also makes the widget show the true starting mode.
     setMode("on");
     await reloadConfig(ctx);
-    audit.reset();
-    pendingInputs.clear();
     // Install the widget up front so the current mode is visible from the start.
     installFooter(ctx);
   });
 
-  api.on("tool_execution_end", (event) => {
-    audit.record(event.toolName, pendingInputs.get(event.toolCallId), event.isError);
-    pendingInputs.delete(event.toolCallId);
-  });
-
-  /**
-   * Central refusal path: logs the real reason and returns the block result. The model
-   * only ever sees DENIED_MESSAGE; `reason` is for the audit log.
-   */
-  function block(event: { toolCallId: string; toolName: string; input: unknown }, reason: string) {
-    audit.denied(event.toolName, event.input, guardMode, reason);
+  function block() {
     return { block: true as const, reason: DENIED_MESSAGE };
-  }
-
-  /** Existing ownership refusals remain until their dedicated removal ticket. */
-  function refuse(event: { toolCallId: string; toolName: string; input: unknown }, rule: ShellRule) {
-    audit.denied(event.toolName, event.input, guardMode, rule.name);
-    return { block: true as const, reason: rule.message };
   }
 
   api.on("tool_call", async (event, ctx) => {
     if (guardMode === "off") return undefined;
-    pendingInputs.set(event.toolCallId, event.input);
     const cwd = contextCwd(ctx);
     const filePath = event.input?.path;
     const hasPath = typeof filePath === "string" && filePath.trim().length > 0;
     if (event.toolName === "read" && hasPath) {
       const reason = readBlockReason(filePath as string);
-      if (reason) {
-        return block(event, reason);
-      }
+      if (reason) return block();
     }
     if ((event.toolName === "write" || event.toolName === "edit") && hasPath) {
       const reason = await writeBlockReason(filePath as string, cwd);
       if (reason) {
-        if (reason === WRITE_BLOCK_MESSAGE) {
-          audit.denied(event.toolName, event.input, guardMode, reason);
-          return { block: true as const, reason };
-        }
-        return block(event, reason);
+        return reason === WRITE_BLOCK_MESSAGE
+          ? { block: true as const, reason }
+          : block();
       }
     }
     if (event.toolName !== "bash") return undefined;
-    if (config.invalid) return block(event, "invalid guard configuration");
+    if (config.invalid) return block();
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
-    if (modifiesGuardConfig(command, cwd)) return block(event, "guard configuration modification");
-
-    // Existing ownership refusals remain until their dedicated removal ticket.
-    const rule = shellRuleFor(command, cwd);
-    if (rule) return refuse(event, rule);
+    if (modifiesGuardConfig(command, cwd)) return block();
 
     const commands = splitRawCommands(command);
     const analyses = await analyzeCommands(commands, config, cwd);
     if (analyses.some((analysis) => analysis.outcome === "deny")) {
-      return block(event, "denied by guard configuration");
+      return block();
     }
     if (analyses.every((analysis) => analysis.outcome !== "ask")) return undefined;
 
     const approved = await askHuman(ctx, analyses);
-    return approved ? undefined : block(event, "denied by the human");
+    return approved ? undefined : block();
   });
 
   async function askHuman(ctx: ToolCallCtx, analyses: CommandAnalysis[]): Promise<boolean> {

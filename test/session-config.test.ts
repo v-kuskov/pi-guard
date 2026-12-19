@@ -34,7 +34,6 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   t.after(async () => {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    await new Promise((resolve) => setTimeout(resolve, 25));
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
   });
   const api = makeApi();
