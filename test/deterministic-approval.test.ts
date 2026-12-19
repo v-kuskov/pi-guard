@@ -122,6 +122,36 @@ test("malformed shell syntax remains one visible approval unit", async (t) => {
   assert.ok(calls[0].message.endsWith(command + " [approval required]"));
 });
 
+test("redirection-only statements remain visible individual approval units", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const cases = [
+    ["echo ok; > ordinary.json", ["echo ok", "> ordinary.json"]],
+    ["echo ok && > ordinary.json", ["echo ok", "> ordinary.json"]],
+    ["true || > ordinary.json", ["true", "> ordinary.json"]],
+    ["echo ok & > ordinary.json", ["echo ok", "> ordinary.json"]],
+    ["echo ok\n> ordinary.json", ["echo ok", "> ordinary.json"]],
+    ["echo ok\r\n2>> \"ordinary.json\"", ["echo ok", "2>> \"ordinary.json\""]],
+    ["(echo nested; > ordinary.json) && echo after", ["(echo nested; > ordinary.json)", "echo after"]],
+    ["echo $(> ordinary.json) && echo after", ["echo $(> ordinary.json)", "echo after"]],
+    ['echo "unterminated; > ordinary.json', ['echo "unterminated; > ordinary.json']],
+  ] as const;
+  for (const [command, expected] of cases) {
+    const { ctx, calls } = approvalContext("deny");
+    assert.deepEqual(await h(bash(command), ctx), { block: true, reason: "Denied" }, command);
+    assert.equal(calls.length, 1, command);
+    const lines = calls[0].message.split(/\r?\n/);
+    assert.deepEqual(lines.slice(2), expected.map((raw) => raw + " [approval required]"), command);
+  }
+
+  const heredoc = "cat <<EOF\n> not-a-command\nEOF";
+  const command = heredoc + "\n> ordinary.json";
+  const { ctx, calls } = approvalContext("deny");
+  assert.deepEqual(await h(bash(command), ctx), { block: true, reason: "Denied" });
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].message.endsWith(heredoc + " [approval required]\n> ordinary.json [approval required]"));
+  assert.doesNotMatch(calls[0].message, /> not-a-command \[approval required\]/);
+});
+
 test("approval choices are Allow once and Deny with no automatic timeout", async (t) => {
   const h = (await setup(t)).handlers.get("tool_call")!;
   const { ctx, calls } = approvalContext();

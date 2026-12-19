@@ -146,6 +146,17 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
   const commands = [
     "echo x > .pi/guard.json",
     "echo x>.pi/guard.json",
+    "echo ok; > .pi/guard.json",
+    "echo ok && > .pi/guard.json",
+    "true || > .pi/guard.json",
+    "echo ok & > .pi/guard.json",
+    "echo ok\n> .pi/guard.json",
+    "echo ok\r\n2>> \".pi/guard.json\"",
+    "cat <<EOF\n> heredoc-body\nEOF\n> .pi/guard.json",
+    "echo ok; > \".pi/guard.json\"",
+    "(echo nested; > .pi/guard.json)",
+    "echo $(> .pi/guard.json)",
+    "if true; then > .pi/guard.json; fi",
     "echo {} > " + JSON.stringify(projectConfig),
     "echo {} >> " + JSON.stringify(userConfig),
     "tee " + JSON.stringify(projectConfig),
@@ -158,11 +169,22 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
     "cp -t.pi /tmp/guard-source.json",
     "cp --target-directory .pi /tmp/guard-source.json",
     "cp --target-directory=.pi /tmp/guard-source.json",
-    "cp .pi/guard.json /tmp/guard-backup.json",
     "mv .pi/guard.json /tmp/guard-backup.json",
-    "copy .pi/guard.json /tmp/guard-backup.json",
     "move .pi/guard.json /tmp/guard-backup.json",
-    "cp -t /tmp .pi/guard.json",
+    "cp $source .pi/guard.json",
+    "cp source.json > /tmp/cp.log .pi/guard.json",
+    "cp source.json < /tmp/input .pi/guard.json",
+    "mv .pi/guard.json $destination",
+    "rm $forced .pi/guard.json",
+    "tee $forced .pi/guard.json",
+    "echo ok 2> .pi/guard.json",
+    "echo ok &> .pi/guard.json",
+    "echo ok &>> .pi/guard.json",
+    "echo ok >| .pi/guard.json",
+    "echo ok <> .pi/guard.json",
+    "echo ok {fd}> .pi/guard.json",
+    "echo ok >& .pi/guard.json",
+    "echo ok &2> .pi/guard.json",
   ];
   if (process.platform === "win32") {
     commands.push(
@@ -182,7 +204,85 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
   }
   assert.equal(await h({ toolName: "bash", input: { command: "cat " + JSON.stringify(projectConfig) } }, ctx), undefined);
   assert.equal(await h({ toolName: "bash", input: { command: "echo {} > " + JSON.stringify(join(project, "ordinary.json")) } }, ctx), undefined);
+  assert.equal(await h({ toolName: "bash", input: { command: "cp .pi/guard.json > /tmp/cp.log /tmp/backup.json" } }, ctx), undefined);
+  assert.equal(await h({ toolName: "bash", input: { command: 'echo "unterminated; cp .pi/guard.json /tmp/backup.json > /tmp/cp.log' } }, ctx), undefined);
+  assert.equal(
+    await h({ toolName: "bash", input: { command: "cat <<.pi/guard.json\nbody\n.pi/guard.json" } }, ctx),
+    undefined,
+    "a heredoc delimiter is input, not a write target",
+  );
   assert.equal(approvals, 0);
+});
+
+test("copying from guard configuration is allowed while copy and move modifications are denied", async (t) => {
+  const { api, project } = await setup(t);
+  await mkdir(join(project, ".pi"), { recursive: true });
+  await writeFile(join(project, ".pi", "guard.json"), JSON.stringify({ allow: ["cp *", "copy *"] }));
+  await api.commands.get("guard:reload")!("", { cwd: project, ui: { notify() {} } });
+  const h = api.handlers.get("tool_call")!;
+  let approvals = 0;
+  const ctx = { cwd: project, ui: { select: async () => { approvals++; return "Allow once"; } } };
+  const allowed = [
+    "cp .pi/guard.json /tmp/guard-backup.json",
+    "cp .pi/guard.json ordinary-backup.json",
+    "cp -t /tmp .pi/guard.json",
+    "cp --target-directory=/tmp .pi/guard.json",
+    "copy .pi/guard.json /tmp/guard-backup.json",
+    "cp source.json .",
+    "cp source.json /tmp",
+    "cp .pi/guard.json /tmp/guard-backup.json > /tmp/cp.log",
+    "cp .pi/guard.json /tmp/guard-backup.json 2>&1",
+    "cp .pi/guard.json $destination",
+    "cp -t $destination .pi/guard.json",
+    "cp -t $(printf /tmp) .pi/guard.json",
+    "cp source.json .pi/guard.json $extra",
+    "cp source.json ..",
+  ];
+  for (const command of allowed) {
+    assert.equal(await h({ toolName: "bash", input: { command } }, ctx), undefined, command);
+  }
+  assert.equal(approvals, 0);
+  assert.equal(
+    await h({ toolName: "bash", input: { command: "cat < .pi/guard.json" } }, ctx),
+    undefined,
+    "input-only config redirection is not a modification",
+  );
+  assert.equal(approvals, 1, "the ordinary read still follows configured policy");
+
+  const denied = [
+    "cp source.json .pi/guard.json",
+    "cp source.json .pi/guard.json > /tmp/cp.log",
+    "cp source.json .pi/guard.json 2>&1",
+    "cp source.json .pi",
+    "cp -t .pi source.json",
+    "cp --target-directory=.pi source.json",
+    "cp -S .bak source.json .pi/guard.json",
+    "cp --suffix .bak source.json .pi/guard.json",
+    "copy source.json .pi/guard.json",
+    "mv .pi/guard.json /tmp/guard-backup.json",
+    "mv .pi /tmp/guard-backup",
+    "mv source.json .pi/guard.json",
+    "mv source.json .pi",
+    "mv -t .pi source.json",
+    "mv -t /tmp .pi/guard.json",
+    "mv -T .pi/guard.json /tmp/guard-backup.json",
+    "move .pi/guard.json /tmp/guard-backup.json",
+    "move source.json .pi/guard.json",
+    "cp source.json .pi/guard.json >& /tmp/cp.log",
+    "cp source.json .pi/guard.json >| /tmp/cp.log",
+    "mv .pi/guard.json $destination",
+    "mv -t /tmp $source .pi/guard.json",
+    "mv -t /tmp .pi/guard.json $source",
+    "mv -t $(printf /tmp) .pi/guard.json",
+  ];
+  for (const command of denied) {
+    assert.deepEqual(
+      await h({ toolName: "bash", input: { command } }, ctx),
+      { block: true, reason: "Denied" },
+      command,
+    );
+  }
+  assert.equal(approvals, 1, "denials never reach approval");
 });
 
 test("malformed shell input cannot bypass recognized static config writes", async (t) => {
@@ -197,9 +297,16 @@ test("malformed shell input cannot bypass recognized static config writes", asyn
     'echo "unterminated; cp source.json .pi/guard.json',
     'echo "unterminated; mv source.json .pi/guard.json',
     'echo "unterminated; cp -t .pi source.json',
+    'echo "unterminated; cp source.json .pi/guard.json > /tmp/cp.log',
+    'echo "unterminated; cp source.json .pi/guard.json 2>&1',
     'echo "unterminated; rm .pi/guard.json',
     'echo "unterminated; tee .pi/guard.json',
     'echo "unterminated; echo x > .pi/guard.json',
+    'echo "unterminated; >& .pi/guard.json',
+    'echo "unterminated; >| .pi/guard.json',
+    'echo "unterminated; &2> .pi/guard.json',
+    'echo "unterminated; cp source.json .pi/guard.json >& /tmp/cp.log',
+    'echo "unterminated; cp source.json .pi/guard.json >| /tmp/cp.log',
   ];
   for (const command of commands) {
     assert.deepEqual(
@@ -208,6 +315,27 @@ test("malformed shell input cannot bypass recognized static config writes", asyn
       command,
     );
   }
+  assert.equal(approvals, 0);
+  assert.equal(
+    await h({ toolName: "bash", input: { command: "echo ok 2>&1" } }, ctx),
+    undefined,
+    "descriptor duplication is not a config file write",
+  );
+  assert.equal(
+    await h({ toolName: "bash", input: { command: "echo ok 2>& .pi/guard.json" } }, ctx),
+    undefined,
+    "a numbered non-fd target is an ambiguous redirect, not a file write",
+  );
+  assert.equal(
+    await h({ toolName: "bash", input: { command: 'echo "unterminated; 2>&1' } }, ctx),
+    undefined,
+    "descriptor duplication is not a config file write",
+  );
+  assert.equal(
+    await h({ toolName: "bash", input: { command: 'echo "unterminated; 2>& .pi/guard.json' } }, ctx),
+    undefined,
+    "a numbered non-fd target is an ambiguous redirect, not a file write",
+  );
   assert.equal(approvals, 0);
 });
 
