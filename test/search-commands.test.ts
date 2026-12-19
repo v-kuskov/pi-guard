@@ -285,6 +285,32 @@ test("grep configuration injection requires approval", async (t) => {
   await assertCommandOutcome(api.handlers.get("tool_call")!, cwd, "grep needle input.txt", false);
 });
 
+test("grep POSIXLY_CORRECT operand parsing requires approval for outside files", async (t) => {
+  const { api, cwd, root } = await setup(t);
+  await writeFile(join(cwd, "pattern"), "pattern inside\n");
+  await writeFile(join(root, "outside.txt"), "pattern outside-secret\n");
+  const previousPosixlyCorrect = process.env.POSIXLY_CORRECT;
+  t.after(() => {
+    if (previousPosixlyCorrect === undefined) delete process.env.POSIXLY_CORRECT;
+    else process.env.POSIXLY_CORRECT = previousPosixlyCorrect;
+  });
+  const h = api.handlers.get("tool_call")!;
+  for (const value of ["1", ""]) {
+    process.env.POSIXLY_CORRECT = value;
+    await assertCommandOutcome(h, cwd, "grep pattern -e ../outside.txt", false);
+    await assertCommandOutcome(h, cwd, "grep pattern --regexp ../outside.txt", false);
+    await assertCommandOutcome(h, cwd, "POSIXLY_CORRECT=1 grep pattern -e ../outside.txt", false);
+    await assertCommandOutcome(h, cwd, "grep -e pattern pattern", true);
+    await assertCommandOutcome(h, cwd, "grep -n -e pattern pattern", true);
+    await assertCommandOutcome(h, cwd, "grep pattern pattern", true);
+    await assertCommandOutcome(h, cwd, "grep -e pattern -- pattern", false);
+  }
+  // Without POSIXLY_CORRECT, GNU grep permutes -e and consumes ../outside.txt
+  // as its value; pattern is the only file operand.
+  delete process.env.POSIXLY_CORRECT;
+  await assertCommandOutcome(h, cwd, "grep pattern -e ../outside.txt", true);
+});
+
 test("grep auto-allows recognized scoped file searches and asks for unsafe forms", async (t) => {
   const { api, cwd, root } = await setup(t);
   await mkdir(join(cwd, "src"));

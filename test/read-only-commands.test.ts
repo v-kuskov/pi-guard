@@ -643,6 +643,31 @@ test("ls auto-allows recognized display forms but not ambiguous options or opera
   }
 });
 
+test("ls POSIXLY_CORRECT trailing operands require approval", async (t) => {
+  const { api, cwd } = await setup(t);
+  const project = join(cwd, "project");
+  const outside = join(cwd, "outside");
+  await mkdir(project);
+  await mkdir(outside);
+  await writeFile(join(project, "pattern"), "inside\n");
+  await writeFile(join(outside, "needle.txt"), "outside-secret\n");
+  const previousPosixlyCorrect = process.env.POSIXLY_CORRECT;
+  t.after(() => {
+    if (previousPosixlyCorrect === undefined) delete process.env.POSIXLY_CORRECT;
+    else process.env.POSIXLY_CORRECT = previousPosixlyCorrect;
+  });
+  const h = api.handlers.get("tool_call")!;
+  process.env.POSIXLY_CORRECT = "1";
+  await assertCommandOutcome(h, project, "ls pattern --ignore ../outside", false);
+  await assertCommandOutcome(h, project, "ls pattern -I ../outside", false);
+  await assertCommandOutcome(h, project, "ls pattern ../outside", false);
+  await assertCommandOutcome(h, project, "ls -la pattern", true);
+  await assertCommandOutcome(h, project, "ls --ignore '*.tmp' pattern", true);
+  await assertCommandOutcome(h, project, "ls pattern", true);
+  delete process.env.POSIXLY_CORRECT;
+  await assertCommandOutcome(h, project, "ls pattern --ignore ../outside", true);
+});
+
 test("pwd auto-allows only recognized operand-free forms", async (t) => {
   const { api, cwd } = await setup(t);
   const h = api.handlers.get("tool_call")!;
