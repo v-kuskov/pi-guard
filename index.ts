@@ -5,7 +5,8 @@ import { splitRawCommands } from "./src/raw-commands.ts";
 import { shellRuleFor, type ShellRule } from "./src/shell-rules.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { AuditTrail } from "./src/audit.ts";
-import { commandPolicyDecision, loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
+import { loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
+import { analyzeCommands, type CommandAnalysis } from "./src/command-analysis.ts";
 import { modifiesGuardConfig } from "./src/config-guard.ts";
 
 const DIALOG_HEADER = "This action is potentially dangerous:";
@@ -212,15 +213,24 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if (rule) return refuse(event, rule);
 
     const commands = splitRawCommands(command);
-    const decisions = commands.map((rawCommand) => commandPolicyDecision(rawCommand, config));
-    if (decisions.includes("deny")) return block(event, "denied by guard configuration");
-    if (decisions.every((decision) => decision === "allow")) return undefined;
+    const analyses = await analyzeCommands(commands, config);
+    if (analyses.some((analysis) => analysis.outcome === "deny")) {
+      return block(event, "denied by guard configuration");
+    }
+    if (analyses.every((analysis) => analysis.outcome !== "ask")) return undefined;
 
-    const approved = await askHuman(ctx, commands);
+    const approved = await askHuman(ctx, analyses);
     return approved ? undefined : block(event, "denied by the human");
   });
 
-  async function askHuman(ctx: ToolCallCtx, commands: string[]): Promise<boolean> {
+  async function askHuman(ctx: ToolCallCtx, analyses: CommandAnalysis[]): Promise<boolean> {
+    const outcomeLabels = {
+      deny: "denied",
+      allow: "allow-listed",
+      "read-only": "read-only",
+      ask: "approval required",
+    } as const;
+    const commands = analyses.map((analysis) => `${analysis.raw} [${outcomeLabels[analysis.outcome]}]`);
     const message = [DIALOG_HEADER, "", ...commands].join("\n");
     try {
       if (ctx.ui?.select) {

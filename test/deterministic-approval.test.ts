@@ -75,12 +75,12 @@ test("bash approval shows each trimmed raw command in order without splitting qu
   assert.equal(calls.length, 1);
   const lines = calls[0].message.split("\n");
   assert.deepEqual(lines.slice(-6), [
-    "FOO=one printf '%s' 'a && b; c | d'",
-    "BAR=two echo \"x || y\"",
-    "printf z",
-    "cat",
-    "echo done",
-    "echo fallback",
+    "FOO=one printf '%s' 'a && b; c | d' [approval required]",
+    "BAR=two echo \"x || y\" [approval required]",
+    "printf z [approval required]",
+    "cat [approval required]",
+    "echo done [approval required]",
+    "echo fallback [approval required]",
   ]);
 });
 
@@ -110,7 +110,7 @@ test("confirmation fallback receives raw commands and no automatic timeout", asy
   );
   assert.equal(result, undefined);
   assert.equal(calls.length, 1);
-  assert.ok(calls[0].message.includes("echo one\necho two"));
+  assert.ok(calls[0].message.includes("echo one [approval required]\necho two [approval required]"));
   assert.equal(calls[0].opts, undefined);
 });
 

@@ -115,7 +115,7 @@ test("an allow applies only to its matching raw command and can permit dynamic o
   const asked = approvalContext();
   assert.equal(await h(bash("echo safe && echo other"), { cwd: project, ...asked.ctx }), undefined);
   assert.equal(asked.calls.length, 1);
-  assert.ok(asked.calls[0].message.includes("echo safe\necho other"));
+  assert.ok(asked.calls[0].message.includes("echo safe [allow-listed]\necho other [approval required]"));
 });
 
 test("whole-command wildcards are case-sensitive, literal, and trailing space-star includes the bare command", async (t) => {
