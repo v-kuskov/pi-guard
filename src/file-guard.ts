@@ -1,7 +1,7 @@
 // Deterministic guards for pi's file tools: secret-named reads, writes outside the working
 // directory, and writes to the enforcement code (pi's extension runner and pi-guard itself).
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { readlink, realpath } from "node:fs/promises";
+import { readdir, readlink, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { classifyPath } from "./scope.ts";
@@ -138,6 +138,38 @@ async function escapesViaSymlink(target: string, cwd: string): Promise<boolean> 
   if (!cwdReal) return false;
   const resolved = await resolveReal(resolve(cwd, target));
   return resolved !== null && !isWithin(resolved, cwdReal);
+}
+
+/** Whether an automatic search can resolve `path` without leaving `cwd` or naming secrets. */
+export async function isSafeSearchPath(path: string, cwd: string): Promise<boolean> {
+  if (!path || isSecretFile(path)) return false;
+  const base = resolve(cwd);
+  const cwdReal = await realpath(base).catch(() => null);
+  if (cwdReal === null) return false;
+  const target = resolve(base, path);
+  if (!isWithin(target, base)) return false;
+  const resolved = await realpath(target).catch(() => null);
+  return resolved !== null && isWithin(resolved, cwdReal) &&
+    !isSecretFile(resolved) && (await isSafeSearchTree(resolved, cwdReal, new Set()));
+}
+
+async function isSafeSearchTree(path: string, cwdReal: string, visited: Set<string>): Promise<boolean> {
+  const info = await stat(path).catch(() => null);
+  if (info === null || (!info.isDirectory() && !info.isFile())) return false;
+  if (!info.isDirectory()) return true;
+  const key = process.platform === "win32" ? path.toLowerCase() : path;
+  if (visited.has(key)) return true;
+  visited.add(key);
+  const entries = await readdir(path, { withFileTypes: true }).catch(() => null);
+  if (entries === null) return false;
+  for (const entry of entries) {
+    const child = join(path, entry.name);
+    if (isSecretFile(child)) return false;
+    const resolved = await realpath(child).catch(() => null);
+    if (resolved === null || !isWithin(resolved, cwdReal) || isSecretFile(resolved)) return false;
+    if (!(await isSafeSearchTree(resolved, cwdReal, visited))) return false;
+  }
+  return true;
 }
 
 /** Block reason for writing `path`, or null when the write stays under `cwd` and outside the enforcement code. */
