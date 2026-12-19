@@ -55,32 +55,38 @@ function redirectModifiesConfig(redirection: Redirect, cwd: string, input: strin
   return WRITE_REDIRECTIONS.has(redirection.op) && isConfigPath(target, cwd);
 }
 
-function commandModifiesConfig(values: string[], cwd: string): boolean {
-  if (values.length === 0) return false;
-  const commandName = basename(values[0]!).toLowerCase().replace(/\.exe$/, "");
+type CommandWord = string | undefined;
+
+function commandModifiesConfig(values: CommandWord[], cwd: string): boolean {
+  if (values.length === 0 || values[0] === undefined) return false;
+  const commandName = basename(values[0]).toLowerCase().replace(/\.exe$/, "");
   const args = values.slice(1);
-  const operands = args.filter((arg) => !arg.startsWith("-"));
-  if (commandName === "tee") return operands.some((path) => isConfigPath(path, cwd));
+  // Keep unresolved words in their original positions: dropping them changes
+  // cp/mv source and destination roles. Dynamic paths remain unrecognized.
+  const operands = args.filter((arg) => arg === undefined || !arg.startsWith("-"));
+  if (commandName === "tee") {
+    return operands.some((path) => path !== undefined && isConfigPath(path, cwd));
+  }
   if (["cp", "copy", "mv", "move"].includes(commandName)) {
     const copyMove = copyMoveOperands(args);
-    const { targetDirectory } = copyMove;
-    if (targetDirectory !== undefined && isConfigDestination(targetDirectory, cwd)) return true;
+    const { targetDirectory, hasTargetDirectory } = copyMove;
+    if (hasTargetDirectory && targetDirectory !== undefined && isConfigDestination(targetDirectory, cwd)) return true;
     const moving = commandName === "mv" || commandName === "move";
-    const sources = targetDirectory !== undefined ? copyMove.operands : copyMove.operands.slice(0, -1);
-    const destinations = targetDirectory !== undefined ? [] : copyMove.operands.slice(-1);
+    const sources = hasTargetDirectory ? copyMove.operands : copyMove.operands.slice(0, -1);
+    const destinations = hasTargetDirectory ? [] : copyMove.operands.slice(-1);
     // Copying from config is a read; moving its source or parent removes it.
-    if (moving && sources.some((path) => isConfigPath(path, cwd, true))) return true;
-    return destinations.some((path) => isConfigDestination(path, cwd));
+    if (moving && sources.some((path) => path !== undefined && isConfigPath(path, cwd, true))) return true;
+    return destinations.some((path) => path !== undefined && isConfigDestination(path, cwd));
   }
   if (commandName === "rm" || commandName === "del" || commandName === "erase") {
-    return operands.some((path) => isConfigPath(path, cwd, true));
+    return operands.some((path) => path !== undefined && isConfigPath(path, cwd, true));
   }
   return false;
 }
 
 function callModifiesConfig(call: CallExpr, cwd: string, input: string): boolean {
   const args = call.args.map((word) => staticWord(word, input));
-  return commandModifiesConfig(args.filter((arg): arg is string => arg !== undefined), cwd);
+  return commandModifiesConfig(args, cwd);
 }
 
 /** Walk parser nodes so nested wrappers/substitutions cannot hide recognized writes. */
@@ -101,18 +107,20 @@ export function modifiesGuardConfig(split: RawCommandSplit, cwd: string): boolea
 }
 
 interface CopyMoveOperands {
-  operands: string[];
-  targetDirectory: string | undefined;
+  operands: CommandWord[];
+  targetDirectory: CommandWord;
+  hasTargetDirectory: boolean;
 }
 
 /** Static cp/mv operands, excluding options and their values. */
-function copyMoveOperands(args: string[]): CopyMoveOperands {
-  const operands: string[] = [];
-  let targetDirectory: string | undefined;
+function copyMoveOperands(args: CommandWord[]): CopyMoveOperands {
+  const operands: CommandWord[] = [];
+  let targetDirectory: CommandWord;
+  let hasTargetDirectory = false;
   let options = true;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
-    if (!options || arg === "-" || !arg.startsWith("-")) {
+    if (arg === undefined || !options || arg === "-" || !arg.startsWith("-")) {
       operands.push(arg);
       continue;
     }
@@ -121,10 +129,12 @@ function copyMoveOperands(args: string[]): CopyMoveOperands {
       continue;
     }
     if (arg === "-t" || arg === "--target-directory") {
+      hasTargetDirectory = true;
       targetDirectory = args[++index];
       continue;
     }
     if (arg.startsWith("--target-directory=")) {
+      hasTargetDirectory = true;
       targetDirectory = arg.slice("--target-directory=".length);
       continue;
     }
@@ -139,21 +149,27 @@ function copyMoveOperands(args: string[]): CopyMoveOperands {
       if (option !== "t" && option !== "S") continue;
       const attached = short.slice(offset + 1);
       if (attached) {
-        if (option === "t") targetDirectory = attached;
+        if (option === "t") {
+          hasTargetDirectory = true;
+          targetDirectory = attached;
+        }
       } else {
         const value = args[++index];
-        if (option === "t") targetDirectory = value;
+        if (option === "t") {
+          hasTargetDirectory = true;
+          targetDirectory = value;
+        }
       }
       break;
     }
   }
-  return { operands, targetDirectory };
+  return { operands, targetDirectory, hasTargetDirectory };
 }
 
 /** Conservative operator recovery for config recognition after parser failure. */
 function recoverySegments(command: string): string[] {
   return command
-    .split(/&&|\|\||[;|\r\n]|&(?![<>]|\d)/)
+    .split(/&&|\|\||[;\r\n]|(?<!>)\|(?!\|)|(?<!>)&(?![<>]|\d)/)
     .map((segment) => segment.trim())
     .filter(Boolean);
 }
@@ -163,18 +179,25 @@ function recoveredModifiesConfig(command: string, cwd: string): boolean {
     commandModifiesConfig(shellWords(recoveryWithoutRedirections(command)), cwd);
 }
 
+// Recovery is intentionally conservative because malformed input has no AST.
+// Match write operators longest-first, including >| and unnumbered >&file.
+// A numbered >& word is descriptor duplication/ambiguous syntax, not a file.
+const RECOVERED_REDIRECTION =
+  /(^|\s|[^\s;&|])(\d*(?:>>?|<>|>&|>\|)|&>>?|&\d+>>?)\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g;
+
 function recoveryWithoutRedirections(command: string): string {
-  return command.replace(
-    /(^|\s|[^\s;&|])(?:\d*>>?|&>>?|\d+>&\d*)\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g,
-    "$1",
-  );
+  return command.replace(RECOVERED_REDIRECTION, "$1");
 }
 
 function recoveryRedirectionTargets(command: string): string[] {
   const targets: string[] = [];
-  const redirection = /(?:^|\s|[^\s;&|])(?:\d*>>?|&>>?|\d+>&\d*)\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g;
-  for (const match of command.matchAll(redirection)) {
-    targets.push(shellWords(match[1]!)[0] ?? match[1]!);
+  for (const match of command.matchAll(RECOVERED_REDIRECTION)) {
+    const operator = match[2]!;
+    const target = shellWords(match[3]!)[0] ?? match[3]!;
+    // With an explicit source fd, Bash treats a non-numeric >& target as an
+    // ambiguous redirect rather than creating that file.
+    if (/^\d+>&$/.test(operator) && !/^\d+$/.test(target)) continue;
+    targets.push(target);
   }
   return targets;
 }

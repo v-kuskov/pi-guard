@@ -184,6 +184,7 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
     "echo ok <> .pi/guard.json",
     "echo ok {fd}> .pi/guard.json",
     "echo ok >& .pi/guard.json",
+    "echo ok &2> .pi/guard.json",
   ];
   if (process.platform === "win32") {
     commands.push(
@@ -230,6 +231,12 @@ test("copying from guard configuration is allowed while copy and move modificati
     "cp source.json .",
     "cp source.json /tmp",
     "cp .pi/guard.json /tmp/guard-backup.json > /tmp/cp.log",
+    "cp .pi/guard.json /tmp/guard-backup.json 2>&1",
+    "cp .pi/guard.json $destination",
+    "cp -t $destination .pi/guard.json",
+    "cp -t $(printf /tmp) .pi/guard.json",
+    "cp source.json .pi/guard.json $extra",
+    "cp source.json ..",
   ];
   for (const command of allowed) {
     assert.equal(await h({ toolName: "bash", input: { command } }, ctx), undefined, command);
@@ -261,6 +268,12 @@ test("copying from guard configuration is allowed while copy and move modificati
     "mv -T .pi/guard.json /tmp/guard-backup.json",
     "move .pi/guard.json /tmp/guard-backup.json",
     "move source.json .pi/guard.json",
+    "cp source.json .pi/guard.json >& /tmp/cp.log",
+    "cp source.json .pi/guard.json >| /tmp/cp.log",
+    "mv .pi/guard.json $destination",
+    "mv -t /tmp $source .pi/guard.json",
+    "mv -t /tmp .pi/guard.json $source",
+    "mv -t $(printf /tmp) .pi/guard.json",
   ];
   for (const command of denied) {
     assert.deepEqual(
@@ -289,6 +302,11 @@ test("malformed shell input cannot bypass recognized static config writes", asyn
     'echo "unterminated; rm .pi/guard.json',
     'echo "unterminated; tee .pi/guard.json',
     'echo "unterminated; echo x > .pi/guard.json',
+    'echo "unterminated; >& .pi/guard.json',
+    'echo "unterminated; >| .pi/guard.json',
+    'echo "unterminated; &2> .pi/guard.json',
+    'echo "unterminated; cp source.json .pi/guard.json >& /tmp/cp.log',
+    'echo "unterminated; cp source.json .pi/guard.json >| /tmp/cp.log',
   ];
   for (const command of commands) {
     assert.deepEqual(
@@ -297,6 +315,27 @@ test("malformed shell input cannot bypass recognized static config writes", asyn
       command,
     );
   }
+  assert.equal(approvals, 0);
+  assert.equal(
+    await h({ toolName: "bash", input: { command: "echo ok 2>&1" } }, ctx),
+    undefined,
+    "descriptor duplication is not a config file write",
+  );
+  assert.equal(
+    await h({ toolName: "bash", input: { command: "echo ok 2>& .pi/guard.json" } }, ctx),
+    undefined,
+    "a numbered non-fd target is an ambiguous redirect, not a file write",
+  );
+  assert.equal(
+    await h({ toolName: "bash", input: { command: 'echo "unterminated; 2>&1' } }, ctx),
+    undefined,
+    "descriptor duplication is not a config file write",
+  );
+  assert.equal(
+    await h({ toolName: "bash", input: { command: 'echo "unterminated; 2>& .pi/guard.json' } }, ctx),
+    undefined,
+    "a numbered non-fd target is an ambiguous redirect, not a file write",
+  );
   assert.equal(approvals, 0);
 });
 
