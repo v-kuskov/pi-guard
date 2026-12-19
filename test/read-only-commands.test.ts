@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import guardExtension from "../index.ts";
@@ -562,6 +562,8 @@ test("git status auto-allows recognized local inspection forms", async (t) => {
 
 test("ls auto-allows recognized display forms but not ambiguous options or operands", async (t) => {
   const { api, cwd } = await setup(t);
+  await mkdir(join(cwd, "src"));
+  await mkdir(join(cwd, "src directory"));
   const h = api.handlers.get("tool_call")!;
   const cases = [
     ["ls", true],
@@ -665,6 +667,31 @@ test("ls POSIXLY_CORRECT trailing operands require approval", async (t) => {
   await assertCommandOutcome(h, project, "ls pattern", true);
   delete process.env.POSIXLY_CORRECT;
   await assertCommandOutcome(h, project, "ls pattern --ignore ../outside", true);
+});
+
+test("ls outside, unresolved, secret, and symlink-escaping paths require approval", async (t) => {
+  const { api, cwd } = await setup(t);
+  const project = join(cwd, "project");
+  const outside = join(cwd, "outside");
+  await mkdir(project);
+  await mkdir(outside);
+  await writeFile(join(outside, "secret.txt"), "outside\n");
+  await writeFile(join(project, ".env"), "SECRET=value\n");
+  const h = api.handlers.get("tool_call")!;
+  for (const command of ["ls ..", "ls ../outside", "ls ../outside/secret.txt", "ls /etc", "ls .env", "ls missing", "ls"]) {
+    await assertCommandOutcome(h, project, command, false);
+  }
+  await rm(join(project, ".env"));
+  await assertCommandOutcome(h, project, "ls", true);
+  await assertCommandOutcome(h, project, "ls .", true);
+  try {
+    await symlink(outside, join(project, "escape"), process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    t.skip("directory symlinks cannot be created here");
+    return;
+  }
+  await assertCommandOutcome(h, project, "ls escape", false);
+  await assertCommandOutcome(h, project, "ls", false);
 });
 
 test("pwd auto-allows only recognized operand-free forms", async (t) => {

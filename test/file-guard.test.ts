@@ -5,13 +5,10 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  PROTECTED_WRITE_MESSAGE,
-  READ_BLOCK_MESSAGE,
-  WRITE_BLOCK_MESSAGE,
-  isSafeSearchPath,
-  readBlockReason,
-  writeBlockReason,
+  readRefusal,
+  writeRefusal,
 } from "../src/file-guard.ts";
+import { isScopedSearchPath } from "../src/read-only-paths.ts";
 
 test("reads of secret-named files are blocked", () => {
   const secrets = [
@@ -33,13 +30,13 @@ test("reads of secret-named files are blocked", () => {
     "id.ppk",
   ];
   for (const p of secrets) {
-    assert.equal(readBlockReason(p), READ_BLOCK_MESSAGE, p);
+    assert.equal(readRefusal(p), "secret-read", p);
   }
 });
 
 test("reads of ordinary files and templates pass", () => {
   for (const p of ["src/index.ts", ".env.example", "README.md", "config.yaml"]) {
-    assert.equal(readBlockReason(p), null, p);
+    assert.equal(readRefusal(p), null, p);
   }
 });
 
@@ -48,18 +45,18 @@ test("search paths require existing cwd-confined non-secret targets", async (t) 
   await mkdir(join(proj, "src"));
   await writeFile(join(proj, "src", "input.txt"), "needle");
   await writeFile(join(proj, ".env"), "SECRET=value");
-  assert.equal(await isSafeSearchPath("src/input.txt", proj), true);
-  assert.equal(await isSafeSearchPath("src", proj), true);
-  assert.equal(await isSafeSearchPath(".env", proj), false);
-  assert.equal(await isSafeSearchPath("missing.txt", proj), false);
-  assert.equal(await isSafeSearchPath(outside, proj), false);
+  assert.equal(await isScopedSearchPath("src/input.txt", proj), true);
+  assert.equal(await isScopedSearchPath("src", proj), true);
+  assert.equal(await isScopedSearchPath(".env", proj), false);
+  assert.equal(await isScopedSearchPath("missing.txt", proj), false);
+  assert.equal(await isScopedSearchPath(outside, proj), false);
 });
 
 test("search trees reject secret descendants and escaping symlinks", async (t) => {
   const { proj, outside } = await tempProject(t);
   await mkdir(join(proj, "src"));
   await writeFile(join(proj, "src", ".env"), "SECRET=value");
-  assert.equal(await isSafeSearchPath("src", proj), false);
+  assert.equal(await isScopedSearchPath("src", proj), false);
   await rm(join(proj, "src", ".env"));
   try {
     await symlink(outside, join(proj, "src", "escape"), process.platform === "win32" ? "junction" : "dir");
@@ -67,7 +64,7 @@ test("search trees reject secret descendants and escaping symlinks", async (t) =
     t.skip("directory symlinks cannot be created here");
     return;
   }
-  assert.equal(await isSafeSearchPath("src", proj), false);
+  assert.equal(await isScopedSearchPath("src", proj), false);
 });
 
 test("search trees inspect descendants behind internal directory symlinks", async (t) => {
@@ -81,31 +78,31 @@ test("search trees inspect descendants behind internal directory symlinks", asyn
     t.skip("directory symlinks cannot be created here");
     return;
   }
-  assert.equal(await isSafeSearchPath("src", proj), false);
+  assert.equal(await isScopedSearchPath("src", proj), false);
 });
 
 test("writes inside the working directory pass", async () => {
-  assert.equal(await writeBlockReason("src/a.ts", "/project"), null);
-  assert.equal(await writeBlockReason("src/../src/a.ts", "/project"), null);
-  assert.equal(await writeBlockReason("newdir/deep/file.txt", "/project"), null);
+  assert.equal(await writeRefusal("src/a.ts", "/project"), null);
+  assert.equal(await writeRefusal("src/../src/a.ts", "/project"), null);
+  assert.equal(await writeRefusal("newdir/deep/file.txt", "/project"), null);
 });
 
 test("writes into system temp pass from any working directory", async (t) => {
   const { proj } = await tempProject(t);
   const temp = tmpdir();
   // The shell writes logs and scratch copies there, so the file tools must not refuse it.
-  assert.equal(await writeBlockReason(join(temp, "notes.md"), proj), null);
-  assert.equal(await writeBlockReason(join(temp, "deep", "nested", "log.txt"), proj), null);
-  assert.equal(await writeBlockReason("$env:TEMP\\scratch.txt", proj), null);
-  assert.equal(await writeBlockReason("%TEMP%\\scratch.txt", proj), null);
+  assert.equal(await writeRefusal(join(temp, "notes.md"), proj), null);
+  assert.equal(await writeRefusal(join(temp, "deep", "nested", "log.txt"), proj), null);
+  assert.equal(await writeRefusal("$env:TEMP\\scratch.txt", proj), null);
+  assert.equal(await writeRefusal("%TEMP%\\scratch.txt", proj), null);
   // A relative path named like the env var is not temp, and neither is a temp prefix
   // used to walk back out.
-  assert.equal(await writeBlockReason("TEMP/x.txt", proj), null, "inside the project anyway");
+  assert.equal(await writeRefusal("TEMP/x.txt", proj), null, "inside the project anyway");
   // proj itself lives under temp, so walking out of a temp prefix still lands in temp;
   // from a non-temp working directory the same path is outside and must be refused.
   assert.equal(
-    await writeBlockReason("$env:TEMP/../../../evil.txt", "/project"),
-    WRITE_BLOCK_MESSAGE,
+    await writeRefusal("$env:TEMP/../../../evil.txt", "/project"),
+    "outside-write",
     "a temp prefix does not launder a path outside",
   );
 });
@@ -113,7 +110,7 @@ test("writes into system temp pass from any working directory", async (t) => {
 test("writes outside or unresolvable against the working directory are blocked", async () => {
   const outside = ["/etc/passwd", "../evil.txt", "C:\\Windows\\evil.txt", "~/notes.txt", "$TMP/x.txt", "HKLM:\\Software"];
   for (const p of outside) {
-    assert.equal(await writeBlockReason(p, "/project"), WRITE_BLOCK_MESSAGE, p);
+    assert.equal(await writeRefusal(p, "/project"), "outside-write", p);
   }
 });
 
@@ -140,8 +137,8 @@ test("writes through a symlink that leaves the working directory are blocked", a
     t.skip("directory symlinks cannot be created here");
     return;
   }
-  assert.equal(await writeBlockReason("link/new.txt", proj), WRITE_BLOCK_MESSAGE);
-  assert.equal(await writeBlockReason("self/new.txt", proj), null, "links that stay inside are fine");
+  assert.equal(await writeRefusal("link/new.txt", proj), "outside-write");
+  assert.equal(await writeRefusal("self/new.txt", proj), null, "links that stay inside are fine");
 });
 
 test("writes through a file symlink pointing outside are blocked, even when dangling", async (t) => {
@@ -154,9 +151,9 @@ test("writes through a file symlink pointing outside are blocked, even when dang
     t.skip("file symlinks cannot be created here");
     return;
   }
-  assert.equal(await writeBlockReason("flink", proj), WRITE_BLOCK_MESSAGE);
-  assert.equal(await writeBlockReason("dangle", proj), WRITE_BLOCK_MESSAGE);
-  assert.equal(await writeBlockReason("fresh.txt", proj), null, "new files are fine");
+  assert.equal(await writeRefusal("flink", proj), "outside-write");
+  assert.equal(await writeRefusal("dangle", proj), "outside-write");
+  assert.equal(await writeRefusal("fresh.txt", proj), null, "new files are fine");
 });
 
 test("writes to pi's extension runner are blocked even inside the working directory", async (t) => {
@@ -166,20 +163,20 @@ test("writes to pi's extension runner are blocked even inside the working direct
     "checkout/packages/coding-agent/src/core/extensions/runner.ts",
   ];
   for (const p of runner) {
-    assert.equal(await writeBlockReason(p, proj), PROTECTED_WRITE_MESSAGE, p);
-    assert.equal(await writeBlockReason(resolve(proj, p), proj), PROTECTED_WRITE_MESSAGE, p);
+    assert.equal(await writeRefusal(p, proj), "protected-code", p);
+    assert.equal(await writeRefusal(resolve(proj, p), proj), "protected-code", p);
   }
   const sibling = "node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js";
-  assert.equal(await writeBlockReason(sibling, proj), null, "other files stay writable");
+  assert.equal(await writeRefusal(sibling, proj), null, "other files stay writable");
 });
 
 test("writes to pi-guard's own code are blocked even inside the working directory", async () => {
   const root = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> repository root
   for (const p of ["index.ts", "package.json", "src/file-guard.ts"]) {
-    assert.equal(await writeBlockReason(p, root), PROTECTED_WRITE_MESSAGE, p);
-    assert.equal(await writeBlockReason(resolve(root, p), root), PROTECTED_WRITE_MESSAGE, p);
+    assert.equal(await writeRefusal(p, root), "protected-code", p);
+    assert.equal(await writeRefusal(resolve(root, p), root), "protected-code", p);
   }
-  assert.equal(await writeBlockReason("test/x.test.ts", root), null, "other files stay writable");
+  assert.equal(await writeRefusal("test/x.test.ts", root), null, "other files stay writable");
 });
 
 test("a link to the extension runner is blocked, even when dangling", async (t) => {
@@ -191,5 +188,5 @@ test("a link to the extension runner is blocked, even when dangling", async (t) 
     t.skip("file symlinks cannot be created here");
     return;
   }
-  assert.equal(await writeBlockReason("innocuous.js", proj), PROTECTED_WRITE_MESSAGE);
+  assert.equal(await writeRefusal("innocuous.js", proj), "protected-code");
 });

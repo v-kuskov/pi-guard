@@ -2,7 +2,7 @@
 import { basename, isAbsolute, resolve } from "node:path";
 import { isWithin } from "./file-guard.ts";
 import { guardConfigPaths } from "./session-config.ts";
-import { splitRawCommands } from "./raw-commands.ts";
+import { splitRawCommandInput } from "./raw-commands.ts";
 
 interface Word {
   value: string;
@@ -68,8 +68,13 @@ function redirectionTargets(command: string): string[] {
 }
 
 /** Recognize direct static writes; dynamic and indirect modification remains out of scope. */
-export function modifiesGuardConfig(command: string, cwd: string): boolean {
-  for (const raw of splitRawCommands(command)) {
+export async function modifiesGuardConfig(command: string, cwd: string): Promise<boolean> {
+  const split = await splitRawCommandInput(command);
+  // A parser failure must not hide a recognizable static config write behind
+  // a configured allow. Recovery is deliberately conservative and only used
+  // for malformed input; valid dynamic forms retain their accepted limitation.
+  const rawCommands = split.malformed ? recoverySegments(command) : split.commands;
+  for (const raw of rawCommands) {
     if (redirectionTargets(raw).some((path) => isConfigPath(path, cwd))) return true;
     const tokens = words(raw);
     if (tokens.length === 0) continue;
@@ -77,10 +82,34 @@ export function modifiesGuardConfig(command: string, cwd: string): boolean {
     const args = tokens.slice(1).map((token) => token.value);
     const operands = args.filter((arg) => !arg.startsWith("-"));
     if (commandName === "tee" && operands.some((path) => isConfigPath(path, cwd))) return true;
-    if ((commandName === "cp" || commandName === "copy" || commandName === "mv" || commandName === "move") &&
-        operands.length >= 2 && isConfigPath(operands[operands.length - 1]!, cwd, true)) return true;
+    if (["cp", "copy", "mv", "move"].includes(commandName)) {
+      const targetDirectory = copyMoveTargetDirectory(args);
+      if (targetDirectory !== undefined && isConfigPath(targetDirectory, cwd, true)) return true;
+      // Every static source and destination can name or contain guard config.
+      // This deliberately remains best-effort for dynamic/indirect shell forms.
+      if (operands.some((path) => isConfigPath(path, cwd, true))) return true;
+    }
     if ((commandName === "rm" || commandName === "del" || commandName === "erase") &&
         operands.some((path) => isConfigPath(path, cwd, true))) return true;
   }
   return false;
+}
+
+/** Conservative operator recovery for config recognition after parser failure. */
+function recoverySegments(command: string): string[] {
+  return command
+    .split(/&&|\|\||[;|\r\n&]/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
+/** Recognized cp/mv target-directory option, including attached and long forms. */
+function copyMoveTargetDirectory(args: string[]): string | undefined {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "-t" || arg === "--target-directory") return args[index + 1];
+    if (arg.startsWith("-t") && arg.length > 2 && !arg.startsWith("--")) return arg.slice(2);
+    if (arg.startsWith("--target-directory=")) return arg.slice("--target-directory=".length);
+  }
+  return undefined;
 }

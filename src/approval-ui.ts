@@ -55,7 +55,8 @@ export function createApprovalComponent(
   done: (choice: ApprovalChoice) => void,
 ): ApprovalComponent {
   const commands = commandLines(analyses);
-  let selectedAction = 0;
+  let selectedAction = 1;
+  let reviewable = false;
   let scrollTop = 0;
   let viewportHeight = 1;
   let documentHeight = commands.length;
@@ -100,6 +101,10 @@ export function createApprovalComponent(
       documentHeight = commandRows.length;
       clampScroll();
       const visible = commandRows.slice(scrollTop, scrollTop + viewportHeight);
+      const nextReviewable = terminalRows >= 2 && visible.length > 0;
+      if (reviewable && !nextReviewable) selectedAction = 1;
+      if (!reviewable && nextReviewable && selectedAction === 1) selectedAction = 0;
+      reviewable = nextReviewable;
 
       const header = theme.fg("accent", theme.bold(HEADER));
       const firstCommand = commandRows.length === 0 ? 0 : scrollTop + 1;
@@ -132,10 +137,15 @@ export function createApprovalComponent(
         return;
       }
       if (keybindings.matches(data, "tui.select.confirm")) {
-        finish(selectedAction === 0 ? ALLOW_ONCE : DENY_CHOICE);
+        finish(reviewable && selectedAction === 0 ? ALLOW_ONCE : DENY_CHOICE);
         return;
       }
       if (matchesKey(data, "tab") || matchesKey(data, "right") || matchesKey(data, "left")) {
+        if (!reviewable) {
+          selectedAction = 1;
+          changed();
+          return;
+        }
         selectedAction = selectedAction === 0 ? 1 : 0;
         changed();
         return;

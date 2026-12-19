@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import guardExtension from "../index.ts";
-import { WRITE_BLOCK_MESSAGE, writeBlockReason } from "../src/file-guard.ts";
+import { WRITE_BLOCK_MESSAGE, writeRefusal } from "../src/file-guard.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 
@@ -101,9 +101,35 @@ test("temp symlink escapes and config symlink aliases are refused", async (t) =>
     t.skip("symlinks cannot be created here");
     return;
   }
-  assert.equal(await writeBlockReason(join(tempLink, "escape.txt"), project), WRITE_BLOCK_MESSAGE);
-  assert.equal(await writeBlockReason(projectConfigLink, project), "guard configuration");
-  assert.equal(await writeBlockReason(userConfigLink, project), "guard configuration");
+  assert.equal(await writeRefusal(join(tempLink, "escape.txt"), project), "outside-write");
+  assert.equal(await writeRefusal(projectConfigLink, project), "guard-configuration");
+  assert.equal(await writeRefusal(userConfigLink, project), "guard-configuration");
+});
+
+test("TEMP-form symlink escapes receive the same refusal as absolute paths", async (t) => {
+  const { api, root, project, outside } = await setup(t);
+  const previousTemp = process.env.TEMP;
+  process.env.TEMP = root;
+  t.after(() => {
+    if (previousTemp === undefined) delete process.env.TEMP;
+    else process.env.TEMP = previousTemp;
+  });
+  const escape = join(root, "escape");
+  try {
+    await symlink(outside, escape, process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    t.skip("directory symlinks cannot be created here");
+    return;
+  }
+  const h = api.handlers.get("tool_call")!;
+  const sep = process.platform === "win32" ? "\\" : "/";
+  const alias = `%TEMP%${sep}escape${sep}owned.txt`;
+  const absolute = join(escape, "owned.txt");
+  const expected = { block: true, reason: WRITE_BLOCK_MESSAGE };
+  assert.deepEqual(await h(fileCall("write", absolute), { cwd: project }), expected);
+  assert.deepEqual(await h(fileCall("write", alias), { cwd: project }), expected);
+  assert.deepEqual(await h(fileCall("edit", alias), { cwd: project }), expected);
+  assert.equal(await h(fileCall("write", `%TEMP%${sep}ordinary.txt`), { cwd: project }), undefined);
 });
 
 test("allow patterns cannot permit bash redirection to guard configuration", async (t) => {
@@ -128,6 +154,15 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
     "rm " + JSON.stringify(userConfig),
     "rm -rf .pi",
     "cp guard.json .pi",
+    "cp -t .pi /tmp/guard-source.json",
+    "cp -t.pi /tmp/guard-source.json",
+    "cp --target-directory .pi /tmp/guard-source.json",
+    "cp --target-directory=.pi /tmp/guard-source.json",
+    "cp .pi/guard.json /tmp/guard-backup.json",
+    "mv .pi/guard.json /tmp/guard-backup.json",
+    "copy .pi/guard.json /tmp/guard-backup.json",
+    "move .pi/guard.json /tmp/guard-backup.json",
+    "cp -t /tmp .pi/guard.json",
   ];
   if (process.platform === "win32") {
     commands.push(
@@ -147,6 +182,32 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
   }
   assert.equal(await h({ toolName: "bash", input: { command: "cat " + JSON.stringify(projectConfig) } }, ctx), undefined);
   assert.equal(await h({ toolName: "bash", input: { command: "echo {} > " + JSON.stringify(join(project, "ordinary.json")) } }, ctx), undefined);
+  assert.equal(approvals, 0);
+});
+
+test("malformed shell input cannot bypass recognized static config writes", async (t) => {
+  const { api, project } = await setup(t);
+  await mkdir(join(project, ".pi"), { recursive: true });
+  await writeFile(join(project, ".pi", "guard.json"), JSON.stringify({ allow: ["*"] }));
+  await api.commands.get("guard:reload")!("", { cwd: project, ui: { notify() {} } });
+  const h = api.handlers.get("tool_call")!;
+  let approvals = 0;
+  const ctx = { cwd: project, ui: { select: async () => { approvals++; return "Allow once"; } } };
+  const commands = [
+    'echo "unterminated; cp source.json .pi/guard.json',
+    'echo "unterminated; mv source.json .pi/guard.json',
+    'echo "unterminated; cp -t .pi source.json',
+    'echo "unterminated; rm .pi/guard.json',
+    'echo "unterminated; tee .pi/guard.json',
+    'echo "unterminated; echo x > .pi/guard.json',
+  ];
+  for (const command of commands) {
+    assert.deepEqual(
+      await h({ toolName: "bash", input: { command } }, ctx),
+      { block: true, reason: "Denied" },
+      command,
+    );
+  }
   assert.equal(approvals, 0);
 });
 

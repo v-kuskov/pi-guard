@@ -76,6 +76,52 @@ test("bash approval shows each trimmed raw command in order without splitting qu
   ]);
 });
 
+test("bash approval splits pipe-all and CRLF without changing nested raw input", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const { ctx, calls } = approvalContext("deny");
+  const command = "printf one |& cat\r\nprintf two && echo done";
+  assert.deepEqual(await h(bash(command), ctx), { block: true, reason: "Denied" });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].message.split(/\r?\n/).slice(-4), [
+    "printf one [approval required]",
+    "cat [approval required]",
+    "printf two [approval required]",
+    "echo done [approval required]",
+  ]);
+});
+
+test("bash approval keeps nested substitution and subshell wrappers as raw units", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  for (const [command, expected] of [
+    ["echo $(pwd; rm -rf /) && echo after", ["echo $(pwd; rm -rf /)", "echo after"]],
+    ["(echo one; echo two) && echo three", ["(echo one; echo two)", "echo three"]],
+  ] as const) {
+    const { ctx, calls } = approvalContext("deny");
+    assert.deepEqual(await h(bash(command), ctx), { block: true, reason: "Denied" });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].message.split("\n").slice(-expected.length), expected.map((raw) => raw + " [approval required]"));
+  }
+});
+
+test("bash approval keeps heredoc bodies intact and splits only following commands", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const { ctx, calls } = approvalContext("deny");
+  const heredoc = "cat <<EOF\nhello; rm -rf / && echo body\nEOF";
+  assert.deepEqual(await h(bash(heredoc + "\necho after"), ctx), { block: true, reason: "Denied" });
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].message.endsWith(heredoc + " [approval required]\necho after [approval required]"));
+  assert.doesNotMatch(calls[0].message, /echo body [approval required]/);
+});
+
+test("malformed shell syntax remains one visible approval unit", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const { ctx, calls } = approvalContext("deny");
+  const command = 'echo "unterminated; rm -rf /';
+  assert.deepEqual(await h(bash(command), ctx), { block: true, reason: "Denied" });
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].message.endsWith(command + " [approval required]"));
+});
+
 test("approval choices are Allow once and Deny with no automatic timeout", async (t) => {
   const h = (await setup(t)).handlers.get("tool_call")!;
   const { ctx, calls } = approvalContext();
@@ -318,23 +364,41 @@ test("TUI keeps actions visible and rebounds when the terminal shrinks", async (
   assert.deepEqual(await pending, { block: true, reason: "Denied" });
 });
 
-test("TUI keeps both actions visible when the overlay has only one row", async (t) => {
+test("TUI one-row rendering defaults to Deny and cannot approve unseen commands", async (t) => {
   const h = (await setup(t)).handlers.get("tool_call")!;
   const approval = tuiApprovalContext(3, "echo review", 4);
   const pending = h(bash(approval.command), approval.ctx);
   await new Promise((resolve) => setImmediate(resolve));
   const component = approval.component()!;
 
-  for (const rows of [1, 2, 3, 4]) {
-    approval.setRows(rows);
-    const rendered = component.render(100);
-    assert.ok(rendered.length <= 1, `terminal rows ${rows}`);
-    assert.match(rendered.join("\n"), /Allow once/, `terminal rows ${rows}`);
-    assert.match(rendered.join("\n"), /Deny/, `terminal rows ${rows}`);
-  }
-
-  component.handleInput!(String.fromCharCode(27));
+  approval.setRows(4);
+  const rendered = component.render(100);
+  assert.ok(rendered.length <= 1);
+  assert.doesNotMatch(rendered.join("\n"), /echo review/);
+  assert.match(rendered.join("\n"), /> Deny/);
+  component.handleInput!("\r");
   assert.deepEqual(await pending, { block: true, reason: "Denied" });
+});
+
+test("TUI can approve after resizing to a viable command-review viewport", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const approval = tuiApprovalContext(1, "echo review", 4);
+  const pending = h(bash(approval.command), approval.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const component = approval.component()!;
+  assert.doesNotMatch(component.render(100).join("\n"), /echo review/);
+  component.handleInput!("\r");
+  assert.deepEqual(await pending, { block: true, reason: "Denied" });
+
+  const resized = tuiApprovalContext(1, "echo review", 12);
+  const resizedPending = h(bash(resized.command), resized.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const resizedComponent = resized.component()!;
+  assert.match(resizedComponent.render(100).join("\n"), /echo review \[approval required\]/);
+  resizedComponent.handleInput!("\t");
+  resizedComponent.handleInput!("\t");
+  resizedComponent.handleInput!("\r");
+  assert.equal(await resizedPending, undefined);
 });
 
 test("TUI scrolling reveals wrapped portions of one long raw command", async (t) => {
