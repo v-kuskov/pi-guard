@@ -1,5 +1,8 @@
-import test from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   shellRuleFor,
   WORKTREE_BLOCK_MESSAGE,
@@ -8,6 +11,22 @@ import {
 import guardExtension from "../index.ts";
 
 const CWD = process.platform === "win32" ? "C:\\project" : "/project";
+
+let auditDir: string;
+let previousAuditDir: string | undefined;
+
+beforeEach(() => {
+  auditDir = mkdtempSync(join(tmpdir(), "guard-shell-rules-"));
+  previousAuditDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = auditDir;
+});
+
+afterEach(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  if (previousAuditDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousAuditDir;
+  rmSync(auditDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
+});
 
 function rule(command: string, cwd = CWD) {
   return shellRuleFor(command, cwd);
@@ -124,10 +143,10 @@ function setup() {
   return { handlers, commands, ctx, dialogs };
 }
 
-test("the refused call reaches the model as the rule's message, with no dialog", async () => {
+test("the refused bash call reaches the model as the rule's message, with no dialog", async () => {
   const { handlers, ctx, dialogs } = setup();
   const h = handlers.get("tool_call")!;
-  const r = (await h({ toolCallId: "t1", toolName: "powershell", input: { command: "git worktree add ../wt" } }, ctx)) as {
+  const r = (await h({ toolCallId: "t1", toolName: "bash", input: { command: "git worktree add ../wt" } }, ctx)) as {
     block: boolean;
     reason: string;
   };
@@ -138,10 +157,8 @@ test("the refused call reaches the model as the rule's message, with no dialog",
   assert.equal(dialogs.length, 0, "a rule is not a question");
 });
 
-test("the same rule holds in auto mode", async () => {
-  const { handlers, commands, ctx } = setup();
-  await handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
-  await commands.get("guard:auto")!("", ctx);
+test("the directory rule still holds when the guard is on", async () => {
+  const { handlers, ctx } = setup();
   const h = handlers.get("tool_call")!;
   const r = (await h({ toolCallId: "t2", toolName: "bash", input: { command: "mkdir D:\\kiri-wt" } }, ctx)) as {
     block: boolean;
