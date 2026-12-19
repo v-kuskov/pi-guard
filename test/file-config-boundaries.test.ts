@@ -1,0 +1,123 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import guardExtension from "../index.ts";
+import { WRITE_BLOCK_MESSAGE, writeBlockReason } from "../src/file-guard.ts";
+
+type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
+
+function makeApi() {
+  const handlers = new Map<string, Handler>();
+  return {
+    handlers,
+    on(name: string, handler: Handler) {
+      handlers.set(name, handler);
+    },
+    commands: new Map<string, (args: string, ctx: unknown) => Promise<void>>(),
+    registerCommand(name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) {
+      this.commands.set(name, options.handler);
+    },
+  };
+}
+
+async function setup(t: test.TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "guard-ticket-7-"));
+  const project = join(root, "project");
+  const agentDir = join(root, "agent");
+  const outsideRoot = await mkdtemp(join(homedir(), ".pi-guard-ticket-7-"));
+  const outside = join(outsideRoot, "outside");
+  await mkdir(project, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  t.after(async () => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
+    await rm(outsideRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
+  });
+  const api = makeApi();
+  guardExtension(api as never);
+  await api.handlers.get("session_start")!({}, { cwd: project, ui: { notify() {} } });
+  return { api, project, agentDir, outside };
+}
+
+const fileCall = (toolName: "write" | "edit", path: string) => ({
+  toolCallId: path,
+  toolName,
+  input: { path, content: "{}", oldText: "old", newText: "new" },
+});
+
+test("project and user guard configuration writes are bare Denied", async (t) => {
+  const { api, project, agentDir } = await setup(t);
+  const h = api.handlers.get("tool_call")!;
+  for (const path of [join(project, ".pi", "guard.json"), join(agentDir, "guard.json")]) {
+    for (const toolName of ["write", "edit"] as const) {
+      assert.deepEqual(await h(fileCall(toolName, path), { cwd: project }), { block: true, reason: "Denied" }, path);
+    }
+  }
+});
+
+test("temp symlink escapes and config symlink aliases are refused", async (t) => {
+  const { project, agentDir, outside } = await setup(t);
+  const tempLink = join(tmpdir(), "guard-ticket-7-" + Math.random().toString(16).slice(2));
+  const projectConfigLink = join(project, "config-link.json");
+  const userConfigLink = join(project, "user-config-link.json");
+  t.after(() => rm(tempLink, { recursive: true, force: true }));
+  try {
+    await symlink(outside, tempLink, process.platform === "win32" ? "junction" : "dir");
+    await mkdir(join(project, ".pi"), { recursive: true });
+    await writeFile(join(project, ".pi", "guard.json"), "{}");
+    await writeFile(join(agentDir, "guard.json"), "{}");
+    await symlink(join(project, ".pi", "guard.json"), projectConfigLink);
+    await symlink(join(agentDir, "guard.json"), userConfigLink);
+  } catch {
+    t.skip("symlinks cannot be created here");
+    return;
+  }
+  assert.equal(await writeBlockReason(join(tempLink, "escape.txt"), project), WRITE_BLOCK_MESSAGE);
+  assert.equal(await writeBlockReason(projectConfigLink, project), "guard configuration");
+  assert.equal(await writeBlockReason(userConfigLink, project), "guard configuration");
+});
+
+test("allow patterns cannot permit bash redirection to guard configuration", async (t) => {
+  const { api, project, agentDir } = await setup(t);
+  await mkdir(join(project, ".pi"), { recursive: true });
+  await writeFile(join(project, ".pi", "guard.json"), JSON.stringify({ allow: ["*"] }));
+  await api.commands.get("guard:reload")!("", { cwd: project, ui: { notify() {} } });
+  const h = api.handlers.get("tool_call")!;
+  let approvals = 0;
+  const ctx = { cwd: project, ui: { select: async () => { approvals++; return "Allow once"; } } };
+  const projectConfig = join(project, ".pi", "guard.json");
+  const userConfig = join(agentDir, "guard.json");
+  const source = join(project, "source.json");
+  const commands = [
+    "echo {} > " + JSON.stringify(projectConfig),
+    "echo {} >> " + JSON.stringify(userConfig),
+    "tee " + JSON.stringify(projectConfig),
+    "cp " + JSON.stringify(source) + " " + JSON.stringify(userConfig),
+    "mv " + JSON.stringify(source) + " " + JSON.stringify(projectConfig),
+    "rm " + JSON.stringify(userConfig),
+  ];
+  for (const command of commands) {
+    const result = await h({ toolName: "bash", input: { command } }, ctx);
+    assert.deepEqual(result, { block: true, reason: "Denied" }, command);
+  }
+  assert.equal(await h({ toolName: "bash", input: { command: "cat " + JSON.stringify(projectConfig) } }, ctx), undefined);
+  assert.equal(await h({ toolName: "bash", input: { command: "echo {} > " + JSON.stringify(join(project, "ordinary.json")) } }, ctx), undefined);
+  assert.equal(approvals, 0);
+});
+
+test("outside write and edit refusals explain cwd and temp boundaries", async (t) => {
+  const { api, project, outside } = await setup(t);
+  const h = api.handlers.get("tool_call")!;
+  for (const toolName of ["write", "edit"] as const) {
+    const result = await h(fileCall(toolName, join(outside, "notes.txt")), { cwd: project });
+    assert.deepEqual(result, { block: true, reason: WRITE_BLOCK_MESSAGE });
+    assert.match((result as { reason: string }).reason, /working directory/);
+    assert.match((result as { reason: string }).reason, /temp/);
+  }
+});

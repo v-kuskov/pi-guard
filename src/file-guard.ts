@@ -5,13 +5,14 @@ import { readlink, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { classifyPath } from "./scope.ts";
+import { guardConfigPaths } from "./session-config.ts";
 
 export const READ_BLOCK_MESSAGE =
   "Unsafe read: this file contains secret material (env vars, keys, or credentials). " +
   "Do not try to read it another way; proceed without the secret values.";
 export const WRITE_BLOCK_MESSAGE =
   "Forbidden: writes outside the working directory are not allowed. " +
-  "Only write paths under the current working directory.";
+  "Only write paths under the current working directory or recognized system/user temp directories.";
 export const PROTECTED_WRITE_MESSAGE =
   "Forbidden: this file is part of the enforcement code (pi-guard itself or pi's extension runner) " +
   "and cannot be modified by the model. Work on other files, or ask the user to run /guard:off.";
@@ -135,10 +136,13 @@ async function escapesViaSymlink(target: string, cwd: string): Promise<boolean> 
 export async function writeBlockReason(path: string, cwd: string): Promise<string | null> {
   const clean = path.trim().replace(/^["']|["']$/g, "");
   const target = resolve(cwd, clean);
+  const configPaths = Object.values(guardConfigPaths(cwd));
+  if (configPaths.some((configPath) => isWithin(target, configPath))) return "guard configuration";
   // The enforcement code stays intact even when it lives under the working directory.
   if (isProtectedPath(clean) || isProtectedPath(target)) return PROTECTED_WRITE_MESSAGE;
   // A link under the working directory can still aim at enforcement code.
   const real = await resolveReal(target);
+  if (real !== null && configPaths.some((configPath) => isWithin(real, configPath))) return "guard configuration";
   if (real !== null && isProtectedPath(real)) return PROTECTED_WRITE_MESSAGE;
   // A temp spelling the classifier cannot resolve ($env:TEMP\x, %TEMP%\x) is allowed
   // outright, unless the rest of the path walks back out of it.

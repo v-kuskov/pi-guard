@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import guardExtension from "../index.ts";
+import { WRITE_BLOCK_MESSAGE } from "../src/file-guard.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type CommandHandler = (args: string, ctx: unknown) => Promise<void>;
@@ -120,15 +121,15 @@ test("read of secret-named files is refused with the same bare Denied", async ()
   assert.equal(ok, undefined);
 });
 
-test("write and edit outside the working directory retain their bare Denied", async () => {
+test("write and edit outside the working directory explain the boundary", async () => {
   const h = setup().handlers.get("tool_call")!;
   const r = await h(
     { toolName: "write", input: { path: "/etc/evil.txt", content: "x" } },
     ctxWith().ctx,
   );
-  assert.deepEqual(r, { block: true, reason: "Denied" });
+  assert.deepEqual(r, { block: true, reason: WRITE_BLOCK_MESSAGE });
   const edit = await h({ toolName: "edit", input: { path: "../evil.txt" } }, ctxWith().ctx);
-  assert.deepEqual(edit, { block: true, reason: "Denied" });
+  assert.deepEqual(edit, { block: true, reason: WRITE_BLOCK_MESSAGE });
   const ok = await h(
     { toolName: "write", input: { path: "/project/src/a.ts", content: "x" } },
     ctxWith().ctx,
