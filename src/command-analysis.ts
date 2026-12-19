@@ -204,7 +204,7 @@ function validOptionValue(option: Option, value: string): boolean {
 
 const numeric = /^[0-9]+$/;
 const similarity = /^(?:[0-9]+%?)?$/;
-const GREP_OPTIONS: OptionTable = withShortFlags("EFGHIPabhilLnnoqrsvwxzITUZuV", {
+const GREP_OPTIONS: OptionTable = withShortFlags("EFGHIPabchilLnoqrsvwxzTUZu", {
   "-e": required(),
   "-m": required(undefined, numeric),
   "-d": required(["read", "skip"]),
@@ -254,8 +254,9 @@ const GREP_OPTIONS: OptionTable = withShortFlags("EFGHIPabhilLnnoqrsvwxzITUZuV",
   "--unix-byte-offsets": flag(),
 });
 
-const RG_OPTIONS: OptionTable = withShortFlags("aAbBcCdFhiIlnNnopqstUvwxSu", {
+const RG_OPTIONS: OptionTable = withShortFlags("abcFiIlnNopqsvwxSU", {
   "-e": required(),
+  "-E": required(),
   "-g": required(),
   "-m": required(undefined, numeric),
   "-t": required(),

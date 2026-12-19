@@ -240,6 +240,7 @@ test("rg auto-allows recognized scoped searches and asks for execution or unsafe
     ["rg needle src/input.txt", true],
     ["rg -n -i needle src/input.txt", true],
     ["rg -e needle src/input.txt", true],
+    ["rg -E utf-8 needle src/input.txt", true],
     ["rg --line-number --fixed-strings needle src/input.txt", true],
     ["rg --files src", true],
     ["rg needle .env", false],
@@ -254,6 +255,8 @@ test("rg auto-allows recognized scoped searches and asks for execution or unsafe
     ["rg --follow needle src", false],
     ["rg --unknown needle src/input.txt", false],
     ["rg -E needle src/input.txt", false],
+    ["rg -P needle src/input.txt", false],
+    ["rg -z needle src/input.txt", false],
     ["rg -g needle src/input.txt", false],
     ["rg -d needle src/input.txt", false],
     ["rg -A needle src/input.txt", false],
@@ -302,6 +305,10 @@ test("grep auto-allows recognized scoped file searches and asks for unsafe forms
     ["grep -f patterns.txt needle src/input.txt", false],
     ["grep -R needle src", false],
     ["grep --unknown needle src/input.txt", false],
+    ["grep -V needle src/input.txt", false],
+    ["grep -s needle src/input.txt", true],
+    ["grep -d read needle src/input.txt", true],
+    ["grep -d needle src/input.txt", false],
     ["grep needle src/input.txt > output.txt", false],
   ] as const;
   for (const [command, autoAllowed] of cases) {
