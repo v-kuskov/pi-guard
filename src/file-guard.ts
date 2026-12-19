@@ -74,6 +74,14 @@ export function tempRoots(): string[] {
   return raw.map((p) => resolve(p.trim()));
 }
 
+function expandTempForm(path: string): string {
+  const clean = path.trim().replace(/^["']|["']$/g, "");
+  return clean.replace(
+    /^(?:\$env:(TEMP|TMP|TMPDIR)|\$\{env:(TEMP|TMP|TMPDIR)\}|%(TEMP|TMP|TMPDIR)%)(?=[\\/]|$)/i,
+    (_match, dollar, braced, percent) => process.env[dollar ?? braced ?? percent] ?? _match,
+  );
+}
+
 /**
  * Whether `path` lands in system temp: either it resolves under a temp root, or it is
  * spelled with a temp form ($env:TEMP, %TEMP%, /tmp) that the classifier cannot resolve.
@@ -135,7 +143,7 @@ async function escapesViaSymlink(target: string, cwd: string): Promise<boolean> 
 /** Block reason for writing `path`, or null when the write stays under `cwd` and outside the enforcement code. */
 export async function writeBlockReason(path: string, cwd: string): Promise<string | null> {
   const clean = path.trim().replace(/^["']|["']$/g, "");
-  const target = resolve(cwd, clean);
+  const target = resolve(cwd, expandTempForm(clean));
   const configPaths = Object.values(guardConfigPaths(cwd));
   if (configPaths.some((configPath) => isWithin(target, configPath))) return "guard configuration";
   // The enforcement code stays intact even when it lives under the working directory.

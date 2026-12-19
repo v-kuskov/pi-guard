@@ -42,7 +42,7 @@ async function setup(t: test.TestContext) {
   const api = makeApi();
   guardExtension(api as never);
   await api.handlers.get("session_start")!({}, { cwd: project, ui: { notify() {} } });
-  return { api, project, agentDir, outside };
+  return { api, root, project, agentDir, outside };
 }
 
 const fileCall = (toolName: "write" | "edit", path: string) => ({
@@ -59,6 +59,29 @@ test("project and user guard configuration writes are bare Denied", async (t) =>
       assert.deepEqual(await h(fileCall(toolName, path), { cwd: project }), { block: true, reason: "Denied" }, path);
     }
   }
+});
+
+test("TEMP-form aliases cannot bypass guard configuration write/edit protection", async (t) => {
+  const { api, root, project } = await setup(t);
+  const previousTemp = process.env.TEMP;
+  process.env.TEMP = root;
+  t.after(() => {
+    if (previousTemp === undefined) delete process.env.TEMP;
+    else process.env.TEMP = previousTemp;
+  });
+  const h = api.handlers.get("tool_call")!;
+  const sep = process.platform === "win32" ? "\\" : "/";
+  const aliases = [
+    `%TEMP%${sep}project${sep}.pi${sep}guard.json`,
+    `%TEMP%${sep}agent${sep}guard.json`,
+  ];
+  for (const path of aliases) {
+    for (const toolName of ["write", "edit"] as const) {
+      assert.deepEqual(await h(fileCall(toolName, path), { cwd: project }), { block: true, reason: "Denied" }, path);
+    }
+  }
+  const ordinary = `%TEMP%${sep}project${sep}ordinary.json`;
+  assert.equal(await h(fileCall("write", ordinary), { cwd: project }), undefined);
 });
 
 test("temp symlink escapes and config symlink aliases are refused", async (t) => {
@@ -95,13 +118,29 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
   const userConfig = join(agentDir, "guard.json");
   const source = join(project, "source.json");
   const commands = [
+    "echo x > .pi/guard.json",
+    "echo x>.pi/guard.json",
     "echo {} > " + JSON.stringify(projectConfig),
     "echo {} >> " + JSON.stringify(userConfig),
     "tee " + JSON.stringify(projectConfig),
     "cp " + JSON.stringify(source) + " " + JSON.stringify(userConfig),
     "mv " + JSON.stringify(source) + " " + JSON.stringify(projectConfig),
     "rm " + JSON.stringify(userConfig),
+    "rm -rf .pi",
+    "cp guard.json .pi",
   ];
+  if (process.platform === "win32") {
+    commands.push(
+      "echo x > " + projectConfig,
+      'echo x > "' + projectConfig + '"',
+      "echo x > .pi\\guard.json",
+      'echo x > ".pi\\guard.json"',
+      "rm " + userConfig,
+      'rm "' + userConfig + '"',
+      "cp " + source + " " + projectConfig,
+      'cp "' + source + '" "' + projectConfig + '"',
+    );
+  }
   for (const command of commands) {
     const result = await h({ toolName: "bash", input: { command } }, ctx);
     assert.deepEqual(result, { block: true, reason: "Denied" }, command);
