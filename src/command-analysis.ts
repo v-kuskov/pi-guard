@@ -1,5 +1,5 @@
 import { LangVariant, parse, type CallExpr, type Word } from "sh-syntax";
-import { isSafeSearchPath } from "./file-guard.ts";
+import { isScopedSearchPath } from "./read-only-paths.ts";
 import { commandPolicyDecision, type GuardConfig } from "./session-config.ts";
 
 export type CommandOutcome = "deny" | "allow" | "read-only" | "ask";
@@ -51,11 +51,11 @@ async function isReadOnlyCommand(raw: string, cwd: string): Promise<boolean> {
     return args.slice(1).every((arg) => arg.literal && arg.safeLiteral && /^-[LP]+$/.test(arg.value));
   }
   if (args[0].value === "ls") return isRecognizedLs(args.slice(1), cwd);
-  if (args[0].value === "git") return isSafeGit(args.slice(1));
-  if (args[0].value === "grep") return isSafeGrep(args.slice(1), cwd);
-  if (args[0].value === "rg") return isSafeRg(args.slice(1), cwd);
-  if (args[0].value === "find") return isSafeFind(args.slice(1), cwd);
-  if (args[0].value === "fd") return isSafeFd(args.slice(1), cwd);
+  if (args[0].value === "git") return isRecognizedGit(args.slice(1));
+  if (args[0].value === "grep") return isRecognizedScopedGrep(args.slice(1), cwd);
+  if (args[0].value === "rg") return isRecognizedScopedRg(args.slice(1), cwd);
+  if (args[0].value === "find") return isRecognizedScopedFind(args.slice(1), cwd);
+  if (args[0].value === "fd") return isRecognizedScopedFd(args.slice(1), cwd);
   return false;
 }
 
@@ -626,7 +626,7 @@ const GIT_BRANCH_OPTIONS: OptionTable = withShortFlags("vli", {
   "--format": required(),
 });
 
-function isSafeGitBranch(args: StaticWord[]): boolean {
+function isRecognizedGitBranch(args: StaticWord[]): boolean {
   if (args.length === 1 && args[0].literal && args[0].value === "--show-current") return true;
   const parsed = parseOptions(args, GIT_BRANCH_OPTIONS);
   if (!parsed || parsed.values.has("--show-current")) return false;
@@ -634,7 +634,7 @@ function isSafeGitBranch(args: StaticWord[]): boolean {
   return patterns.length === 0 || parsed.values.has("--list") || parsed.values.has("-l");
 }
 
-function isSafeGitRemote(args: StaticWord[]): boolean {
+function isRecognizedGitRemote(args: StaticWord[]): boolean {
   return args.length === 0 || (args.length === 1 && args[0].literal &&
     (args[0].value === "-v" || args[0].value === "--verbose"));
 }
@@ -660,7 +660,7 @@ function isDirectGitRevParseRevision(value: string): boolean {
   );
 }
 
-function isSafeGitRevParse(args: StaticWord[]): boolean {
+function isRecognizedGitRevParse(args: StaticWord[]): boolean {
   if (args.length === 0 || args.some((arg) => !arg.safeLiteral)) return false;
   if (args.length === 1 && GIT_REV_PARSE_STATE_OPTIONS.has(args[0].value)) return args[0].literal;
   if (/^--show-object-format(?:=(?:storage|input|output|compat))?$/.test(args[0]?.value) && args.length === 1) {
@@ -720,7 +720,7 @@ function isSafeGitRevParse(args: StaticWord[]): boolean {
   return revisions === 1 && (mode !== undefined || args.length === 1) && (!quiet || mode === "object");
 }
 
-function isSafeGit(args: StaticWord[]): boolean {
+function isRecognizedGit(args: StaticWord[]): boolean {
   if (args.some((arg) => !arg.safeLiteral)) return false;
   let index = 0;
   if (args[index]?.value === "--no-pager" && args[index].literal) index++;
@@ -749,19 +749,26 @@ function isSafeGit(args: StaticWord[]): boolean {
   }
   if (subcommand.value === "show") {
     const parsed = parseOptions(rest, GIT_SHOW_OPTIONS, true);
-    return !!parsed && parsed.operands.every((arg) => isSafeGitShowObject(arg.value));
+    return !!parsed && parsed.operands.every((arg) => isRecognizedGitShowObject(arg.value));
   }
-  if (subcommand.value === "branch") return isSafeGitBranch(rest);
-  if (subcommand.value === "remote") return isSafeGitRemote(rest);
-  if (subcommand.value === "rev-parse") return isSafeGitRevParse(rest);
+  if (subcommand.value === "branch") return isRecognizedGitBranch(rest);
+  if (subcommand.value === "remote") return isRecognizedGitRemote(rest);
+  if (subcommand.value === "rev-parse") return isRecognizedGitRevParse(rest);
   return false;
 }
 
-const currentDirectory = { value: ".", literal: true, safeLiteral: true };
+const currentDirectory: StaticWord = { value: ".", literal: true, safeLiteral: true };
 
-async function validateScopedSearchPaths(paths: StaticWord[], cwd: string): Promise<boolean> {
-  for (const path of paths) {
-    if (path.value === "-" || !(await isSafeSearchPath(path.value, cwd))) return false;
+/** Validate explicit search operands, or the command's recognized default operand. */
+async function hasScopedSearchOperands(
+  paths: readonly StaticWord[],
+  cwd: string,
+  defaultToCurrentDirectory = true,
+): Promise<boolean> {
+  const operands = paths.length > 0 ? paths : defaultToCurrentDirectory ? [currentDirectory] : [];
+  if (operands.length === 0) return false;
+  for (const path of operands) {
+    if (!(await isScopedSearchPath(path.value, cwd))) return false;
   }
   return true;
 }
@@ -771,10 +778,11 @@ async function isRecognizedLs(args: StaticWord[], cwd: string): Promise<boolean>
   if (!parsed || (parsed.stoppedAtOperand && parsed.paths.length > 0)) return false;
   // Once POSIX getopt stops at an operand, later option-like words are paths too.
   const paths = [...parsed.operands, ...parsed.paths];
-  return validateScopedSearchPaths(paths.length > 0 ? paths : [currentDirectory], cwd);
+  if (paths.some((path) => path.value === "-")) return false;
+  return hasScopedSearchOperands(paths, cwd);
 }
 
-async function isSafeGrep(args: StaticWord[], cwd: string): Promise<boolean> {
+async function isRecognizedScopedGrep(args: StaticWord[], cwd: string): Promise<boolean> {
   // GNU getopt stops at the first operand whenever POSIXLY_CORRECT is present,
   // including an empty value. Treat the remaining words as paths, not options.
   const posixlyCorrect = process.env.POSIXLY_CORRECT !== undefined;
@@ -785,15 +793,10 @@ async function isSafeGrep(args: StaticWord[], cwd: string): Promise<boolean> {
   const paths = patternOptions > 0 ? operands : operands.slice(1);
   if (paths.some((path) => path.value === "-")) return false;
   const recursive = parsed.values.has("-r") || parsed.values.has("--recursive");
-  const searchPaths = paths.length > 0 ? paths : recursive ? [{ value: ".", literal: true, safeLiteral: true }] : [];
-  if (searchPaths.length === 0) return false;
-  for (const path of searchPaths) {
-    if (!(await isSafeSearchPath(path.value, cwd))) return false;
-  }
-  return true;
+  return hasScopedSearchOperands(paths, cwd, recursive);
 }
 
-async function isSafeRg(args: StaticWord[], cwd: string): Promise<boolean> {
+async function isRecognizedScopedRg(args: StaticWord[], cwd: string): Promise<boolean> {
   const parsed = parseOptions(args, RG_OPTIONS);
   if (!parsed || parsed.separated) return false;
   if (process.env.RIPGREP_CONFIG_PATH && !parsed.values.has("--no-config")) return false;
@@ -802,22 +805,14 @@ async function isSafeRg(args: StaticWord[], cwd: string): Promise<boolean> {
   if (!hasPattern && !filesOnly && parsed.operands.length === 0) return false;
   const paths = hasPattern || filesOnly ? parsed.operands : parsed.operands.slice(1);
   if (paths.some((path) => path.value === "-")) return false;
-  const searchPaths = paths.length > 0 ? paths : [{ value: ".", literal: true, safeLiteral: true }];
-  for (const path of searchPaths) {
-    if (!(await isSafeSearchPath(path.value, cwd))) return false;
-  }
-  return true;
+  return hasScopedSearchOperands(paths, cwd);
 }
 
-async function isSafeFd(args: StaticWord[], cwd: string): Promise<boolean> {
+async function isRecognizedScopedFd(args: StaticWord[], cwd: string): Promise<boolean> {
   const parsed = parseOptions(args, FD_OPTIONS);
   if (!parsed || parsed.separated) return false;
   const paths = parsed.operands.slice(1);
-  const searchPaths = paths.length > 0 ? paths : [{ value: ".", literal: true, safeLiteral: true }];
-  for (const path of searchPaths) {
-    if (!(await isSafeSearchPath(path.value, cwd))) return false;
-  }
-  return true;
+  return hasScopedSearchOperands(paths, cwd);
 }
 
 const FIND_FLAGS = new Set([
@@ -835,7 +830,7 @@ const FIND_VALUES = new Set([
 ]);
 const FIND_PATH_VALUES = new Set(["-anewer", "-cnewer", "-newer"]);
 
-async function isSafeFind(args: StaticWord[], cwd: string): Promise<boolean> {
+async function isRecognizedScopedFind(args: StaticWord[], cwd: string): Promise<boolean> {
   if (args.some((arg) => !arg.safeLiteral)) return false;
   let index = 0;
   while (["-H", "-L", "-P"].includes(args[index]?.value)) {
@@ -846,7 +841,6 @@ async function isSafeFind(args: StaticWord[], cwd: string): Promise<boolean> {
   while (index < args.length && !args[index].value.startsWith("-") && !["!", "("].includes(args[index].value)) {
     paths.push(args[index++]);
   }
-  if (paths.length === 0) paths.push({ value: ".", literal: true, safeLiteral: true });
   for (let rest = index; rest < args.length; rest++) {
     const arg = args[rest].value;
     if (FIND_FLAGS.has(arg)) continue;
@@ -855,15 +849,12 @@ async function isSafeFind(args: StaticWord[], cwd: string): Promise<boolean> {
     if (FIND_VALUES.has(arg) || FIND_PATH_VALUES.has(arg) || newerFile || newerTimestamp) {
       const value = args[++rest];
       if (!value?.safeLiteral || !value.value) return false;
-      if ((FIND_PATH_VALUES.has(arg) || newerFile) && !(await isSafeSearchPath(value.value, cwd))) return false;
+      if ((FIND_PATH_VALUES.has(arg) || newerFile) && !(await isScopedSearchPath(value.value, cwd))) return false;
       continue;
     }
     return false;
   }
-  for (const path of paths) {
-    if (!(await isSafeSearchPath(path.value, cwd))) return false;
-  }
-  return true;
+  return hasScopedSearchOperands(paths, cwd);
 }
 
 function isSingleGitRevision(value: string): boolean {
@@ -881,7 +872,7 @@ function isExplicitGitRevision(value: string): boolean {
     : isSingleGitRevision(value);
 }
 
-function isSafeGitShowObject(value: string): boolean {
+function isRecognizedGitShowObject(value: string): boolean {
   const colonAt = value.indexOf(":");
   if (colonAt < 0) return isSingleGitRevision(value);
   const object = value.slice(0, colonAt);

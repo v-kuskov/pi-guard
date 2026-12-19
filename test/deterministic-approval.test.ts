@@ -76,6 +76,20 @@ test("bash approval shows each trimmed raw command in order without splitting qu
   ]);
 });
 
+test("bash approval splits pipe-all and CRLF without changing nested raw input", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const { ctx, calls } = approvalContext("deny");
+  const command = "printf one |& cat\r\nprintf two && echo done";
+  assert.deepEqual(await h(bash(command), ctx), { block: true, reason: "Denied" });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].message.split(/\r?\n/).slice(-4), [
+    "printf one [approval required]",
+    "cat [approval required]",
+    "printf two [approval required]",
+    "echo done [approval required]",
+  ]);
+});
+
 test("bash approval keeps nested substitution and subshell wrappers as raw units", async (t) => {
   const h = (await setup(t)).handlers.get("tool_call")!;
   for (const [command, expected] of [

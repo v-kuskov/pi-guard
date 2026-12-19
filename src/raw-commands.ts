@@ -1,13 +1,19 @@
 /** Split bash source into trimmed raw commands without reconstructing their text. */
 import { BinCmdOperator, LangVariant, parse, type Command, type Stmt } from "sh-syntax";
 
-export async function splitRawCommands(input: string): Promise<string[]> {
+export interface RawCommandSplit {
+  commands: string[];
+  /** True when the Bash parser rejected the input instead of recovering it. */
+  malformed: boolean;
+}
+
+export async function splitRawCommandInput(input: string): Promise<RawCommandSplit> {
   let file;
   try {
     file = await parse(input, { variant: LangVariant.LangBash, recoverErrors: 0 });
   } catch {
     // Unsupported or malformed syntax stays visible as one approval unit.
-    return input.trim() ? [input.trim()] : [];
+    return { commands: input.trim() ? [input.trim()] : [], malformed: true };
   }
 
   const commands: string[] = [];
@@ -29,7 +35,14 @@ export async function splitRawCommands(input: string): Promise<string[]> {
     splitCommand(stmt.cmd, start, Math.min(end, trailing));
   };
   for (const stmt of file.stmts) splitStatement(stmt, stmt.start, stmt.end);
-  return commands.length > 0 ? commands : input.trim() ? [input.trim()] : [];
+  return {
+    commands: commands.length > 0 ? commands : input.trim() ? [input.trim()] : [],
+    malformed: false,
+  };
+}
+
+export async function splitRawCommands(input: string): Promise<string[]> {
+  return (await splitRawCommandInput(input)).commands;
 }
 
 function operatorLength(operator: number): number {

@@ -2,7 +2,7 @@
 import { basename, isAbsolute, resolve } from "node:path";
 import { isWithin } from "./file-guard.ts";
 import { guardConfigPaths } from "./session-config.ts";
-import { splitRawCommands } from "./raw-commands.ts";
+import { splitRawCommandInput } from "./raw-commands.ts";
 
 interface Word {
   value: string;
@@ -69,7 +69,12 @@ function redirectionTargets(command: string): string[] {
 
 /** Recognize direct static writes; dynamic and indirect modification remains out of scope. */
 export async function modifiesGuardConfig(command: string, cwd: string): Promise<boolean> {
-  for (const raw of await splitRawCommands(command)) {
+  const split = await splitRawCommandInput(command);
+  // A parser failure must not hide a recognizable static config write behind
+  // a configured allow. Recovery is deliberately conservative and only used
+  // for malformed input; valid dynamic forms retain their accepted limitation.
+  const rawCommands = split.malformed ? recoverySegments(command) : split.commands;
+  for (const raw of rawCommands) {
     if (redirectionTargets(raw).some((path) => isConfigPath(path, cwd))) return true;
     const tokens = words(raw);
     if (tokens.length === 0) continue;
@@ -88,6 +93,14 @@ export async function modifiesGuardConfig(command: string, cwd: string): Promise
         operands.some((path) => isConfigPath(path, cwd, true))) return true;
   }
   return false;
+}
+
+/** Conservative operator recovery for config recognition after parser failure. */
+function recoverySegments(command: string): string[] {
+  return command
+    .split(/&&|\|\||[;|\r\n&]/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
 }
 
 /** Recognized cp/mv target-directory option, including attached and long forms. */

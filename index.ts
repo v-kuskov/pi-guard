@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { WRITE_BLOCK_MESSAGE, readBlockReason, writeBlockReason } from "./src/file-guard.ts";
+import { WRITE_BLOCK_MESSAGE, readRefusal, writeRefusal } from "./src/file-guard.ts";
 import { splitRawCommands } from "./src/raw-commands.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
@@ -182,14 +182,14 @@ export default function guardExtension(pi: ExtensionAPI): void {
     const filePath = event.input?.path;
     const hasPath = typeof filePath === "string" && filePath.trim().length > 0;
     if (event.toolName === "read" && hasPath) {
-      const reason = readBlockReason(filePath as string);
-      if (reason) return block();
+      const refusal = readRefusal(filePath as string);
+      if (refusal) return block();
     }
     if ((event.toolName === "write" || event.toolName === "edit") && hasPath) {
-      const reason = await writeBlockReason(filePath as string, cwd);
-      if (reason) {
-        return reason === WRITE_BLOCK_MESSAGE
-          ? { block: true as const, reason }
+      const refusal = await writeRefusal(filePath as string, cwd);
+      if (refusal) {
+        return refusal === "outside-write"
+          ? { block: true as const, reason: WRITE_BLOCK_MESSAGE }
           : block();
       }
     }

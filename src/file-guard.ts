@@ -1,21 +1,17 @@
 // Deterministic guards for pi's file tools: secret-named reads, writes outside the working
 // directory, and writes to the enforcement code (pi's extension runner and pi-guard itself).
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { readdir, readlink, realpath, stat } from "node:fs/promises";
+import { readlink, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { classifyPath } from "./scope.ts";
 import { guardConfigPaths } from "./session-config.ts";
 
-export const READ_BLOCK_MESSAGE =
-  "Unsafe read: this file contains secret material (env vars, keys, or credentials). " +
-  "Do not try to read it another way; proceed without the secret values.";
 export const WRITE_BLOCK_MESSAGE =
   "Forbidden: writes outside the working directory are not allowed. " +
   "Only write paths under the current working directory or recognized system/user temp directories.";
-export const PROTECTED_WRITE_MESSAGE =
-  "Forbidden: this file is part of the enforcement code (pi-guard itself or pi's extension runner) " +
-  "and cannot be modified by the model. Work on other files, or ask the user to run /guard:off.";
+
+export type FileRefusalCategory = "secret-read" | "guard-configuration" | "protected-code" | "outside-write";
 
 // Secret-material file names: key files, credential stores, dotfiles like .env/.netrc.
 const SECRET_PATH_RE = [
@@ -41,9 +37,9 @@ export function isSecretFile(path: string): boolean {
   return isSecretPath(path) || SECRET_EXTENSION_RE.test(path);
 }
 
-/** Block reason for reading `path`, or null when the file name carries no secret signal. */
-export function readBlockReason(path: string): string | null {
-  return isSecretFile(path) ? READ_BLOCK_MESSAGE : null;
+/** Typed refusal for reading path, or null when the name carries no secret signal. */
+export function readRefusal(path: string): FileRefusalCategory | null {
+  return isSecretFile(path) ? "secret-read" : null;
 }
 
 /** Whether `child` sits at or under `root`, case-insensitively on Windows. */
@@ -140,56 +136,24 @@ async function escapesViaSymlink(target: string, cwd: string): Promise<boolean> 
   return resolved !== null && !isWithin(resolved, cwdReal);
 }
 
-/** Whether an automatic search can resolve `path` without leaving `cwd` or naming secrets. */
-export async function isSafeSearchPath(path: string, cwd: string): Promise<boolean> {
-  if (!path || isSecretFile(path)) return false;
-  const base = resolve(cwd);
-  const cwdReal = await realpath(base).catch(() => null);
-  if (cwdReal === null) return false;
-  const target = resolve(base, path);
-  if (!isWithin(target, base)) return false;
-  const resolved = await realpath(target).catch(() => null);
-  return resolved !== null && isWithin(resolved, cwdReal) &&
-    !isSecretFile(resolved) && (await isSafeSearchTree(resolved, cwdReal, new Set()));
-}
-
-async function isSafeSearchTree(path: string, cwdReal: string, visited: Set<string>): Promise<boolean> {
-  const info = await stat(path).catch(() => null);
-  if (info === null || (!info.isDirectory() && !info.isFile())) return false;
-  if (!info.isDirectory()) return true;
-  const key = process.platform === "win32" ? path.toLowerCase() : path;
-  if (visited.has(key)) return true;
-  visited.add(key);
-  const entries = await readdir(path, { withFileTypes: true }).catch(() => null);
-  if (entries === null) return false;
-  for (const entry of entries) {
-    const child = join(path, entry.name);
-    if (isSecretFile(child)) return false;
-    const resolved = await realpath(child).catch(() => null);
-    if (resolved === null || !isWithin(resolved, cwdReal) || isSecretFile(resolved)) return false;
-    if (!(await isSafeSearchTree(resolved, cwdReal, visited))) return false;
-  }
-  return true;
-}
-
-/** Block reason for writing `path`, or null when the write stays under `cwd` and outside the enforcement code. */
-export async function writeBlockReason(path: string, cwd: string): Promise<string | null> {
+/** Typed refusal for writing path, or null when the write remains permitted. */
+export async function writeRefusal(path: string, cwd: string): Promise<FileRefusalCategory | null> {
   const clean = path.trim().replace(/^["']|["']$/g, "");
   const target = resolve(cwd, expandTempForm(clean));
   const configPaths = Object.values(guardConfigPaths(cwd));
-  if (configPaths.some((configPath) => isWithin(target, configPath))) return "guard configuration";
+  if (configPaths.some((configPath) => isWithin(target, configPath))) return "guard-configuration";
   // The enforcement code stays intact even when it lives under the working directory.
-  if (isProtectedPath(clean) || isProtectedPath(target)) return PROTECTED_WRITE_MESSAGE;
+  if (isProtectedPath(clean) || isProtectedPath(target)) return "protected-code";
   // A link under the working directory can still aim at enforcement code.
   const real = await resolveReal(target);
-  if (real !== null && configPaths.some((configPath) => isWithin(real, configPath))) return "guard configuration";
-  if (real !== null && isProtectedPath(real)) return PROTECTED_WRITE_MESSAGE;
+  if (real !== null && configPaths.some((configPath) => isWithin(real, configPath))) return "guard-configuration";
+  if (real !== null && isProtectedPath(real)) return "protected-code";
   // Recognized temp spellings are expanded above and then checked by real path,
   // just like absolute paths: no temp alias may bypass symlink or code protection.
   // System temp is disposable scratch, allowed from anywhere (the shell may already have
   // written there, so refusing it here only teaches the model to route around the tool).
   // A link can still move a temp-looking path somewhere else, so the real path decides.
-  if (isTempPath(target)) return real === null || isTempPath(real) ? null : WRITE_BLOCK_MESSAGE;
-  if (classifyPath(path, cwd) !== "inside") return WRITE_BLOCK_MESSAGE;
-  return (await escapesViaSymlink(path, cwd)) ? WRITE_BLOCK_MESSAGE : null;
+  if (isTempPath(target)) return real === null || isTempPath(real) ? null : "outside-write";
+  if (classifyPath(path, cwd) !== "inside") return "outside-write";
+  return (await escapesViaSymlink(path, cwd)) ? "outside-write" : null;
 }
