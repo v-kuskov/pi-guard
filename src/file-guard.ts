@@ -84,7 +84,7 @@ function expandTempForm(path: string): string {
 
 /**
  * Whether `path` lands in system temp: either it resolves under a temp root, or it is
- * spelled with a temp form ($env:TEMP, %TEMP%, /tmp) that the classifier cannot resolve.
+ * spelled with a recognized temp form ($env:TEMP, %TEMP%, /tmp).
  */
 export function isTempPath(path: string): boolean {
   const clean = path.trim().replace(/^["']|["']$/g, "");
@@ -184,7 +184,7 @@ export async function writeBlockReason(path: string, cwd: string): Promise<strin
   const real = await resolveReal(target);
   if (real !== null && configPaths.some((configPath) => isWithin(real, configPath))) return "guard configuration";
   if (real !== null && isProtectedPath(real)) return PROTECTED_WRITE_MESSAGE;
-  // A temp spelling the classifier cannot resolve ($env:TEMP\x, %TEMP%\x) is allowed
+  // A recognized temp spelling ($env:TEMP\x, %TEMP%\x) is allowed
   // outright, unless the rest of the path walks back out of it.
   const tempForm = clean.match(TEMP_FORM_RE);
   if (tempForm && !/(^|[\\/])\.\.([\\/]|$)/.test(clean.slice(tempForm[0].length))) return null;

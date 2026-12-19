@@ -25,14 +25,13 @@ function makeApi() {
 }
 
 async function setup(t: { after(fn: () => void | Promise<void>): void }) {
-  const auditDir = await mkdtemp(join(tmpdir(), "guard-ticket-2-"));
-  const previousAuditDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = auditDir;
+  const agentDir = await mkdtemp(join(tmpdir(), "guard-approval-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   t.after(async () => {
-    if (previousAuditDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAuditDir;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    await rm(auditDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
   });
   const api = makeApi();
   guardExtension(api as never);
@@ -45,14 +44,6 @@ function approvalContext(choice: "allow" | "deny" | "cancel" = "allow") {
     calls,
     ctx: {
       cwd: "/project",
-      modelRegistry: {
-        findOfType() {
-          throw new Error("the deterministic guard must not look up a classifier");
-        },
-        async classify() {
-          throw new Error("the deterministic guard must not invoke a classifier");
-        },
-      },
       ui: {
         async select(message: string, options: string[], opts?: { timeout?: number }) {
           calls.push({ message, options, opts });
@@ -322,6 +313,25 @@ test("TUI keeps actions visible and rebounds when the terminal shrinks", async (
   assert.ok(small.join("\n").includes("Allow once"));
   assert.ok(small.join("\n").includes("Deny"));
   assert.ok(small.join("\n").includes("echo command-"), "a command remains visible beside the actions");
+
+  component.handleInput!(String.fromCharCode(27));
+  assert.deepEqual(await pending, { block: true, reason: "Denied" });
+});
+
+test("TUI keeps both actions visible when the overlay has only one row", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const approval = tuiApprovalContext(3, "echo review", 4);
+  const pending = h(bash(approval.command), approval.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const component = approval.component()!;
+
+  for (const rows of [1, 2, 3, 4]) {
+    approval.setRows(rows);
+    const rendered = component.render(100);
+    assert.ok(rendered.length <= 1, `terminal rows ${rows}`);
+    assert.match(rendered.join("\n"), /Allow once/, `terminal rows ${rows}`);
+    assert.match(rendered.join("\n"), /Deny/, `terminal rows ${rows}`);
+  }
 
   component.handleInput!(String.fromCharCode(27));
   assert.deepEqual(await pending, { block: true, reason: "Denied" });

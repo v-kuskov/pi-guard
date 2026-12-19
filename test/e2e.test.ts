@@ -9,20 +9,19 @@ import { WRITE_BLOCK_MESSAGE } from "../src/file-guard.ts";
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type CommandHandler = (args: string, ctx: unknown) => Promise<void>;
 
-let auditDir: string;
-let previousAuditDir: string | undefined;
+let agentDir: string;
+let previousAgentDir: string | undefined;
 
 beforeEach(() => {
-  auditDir = mkdtempSync(join(tmpdir(), "guard-e2e-"));
-  previousAuditDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = auditDir;
+  agentDir = mkdtempSync(join(tmpdir(), "guard-e2e-"));
+  previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
 });
 
-afterEach(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 25));
-  if (previousAuditDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = previousAuditDir;
-  rmSync(auditDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
+afterEach(() => {
+  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
 });
 
 function makeApi() {

@@ -1,0 +1,11 @@
+{
+  "allow": [
+    "npm test",
+    "npm run build",
+    "git status *"
+  ],
+  "deny": [
+    "git worktree add *",
+    "mkdir ../*"
+  ]
+}

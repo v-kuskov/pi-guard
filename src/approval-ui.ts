@@ -117,7 +117,9 @@ export function createApprovalComponent(
       cachedWidth = safeWidth;
       cachedTerminalRows = terminalRows;
       cachedLines = compact
-        ? [...visible, actions].slice(0, terminalRows)
+        ? terminalRows === 1
+          ? [actions]
+          : [actions, ...visible].slice(0, terminalRows)
         : [...fixed.slice(0, 2), ...visible, ...fixed.slice(2)].slice(0, terminalRows);
       cachedLines = cachedLines.map((line) => truncateToWidth(line, safeWidth));
       return cachedLines;
