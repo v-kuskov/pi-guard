@@ -5,7 +5,9 @@ tool call is safe. Every shell command goes to a Jev-class decision model
 (TypeSafe System One / `typesafe/jev-latest`) as four 5-level danger scales —
 outside the working directory, irreversibility, secret access, danger (0 =
 absolutely safe, 1 = totally unsafe after normalization), batched
-into one call — there is no allow list and no block list. The `read`, `edit`,
+into one call. There is no allow list and no block list of dangerous commands.
+Two ownership rules run before the classifier; see
+[Deterministic shell rules](#deterministic-shell-rules). The `read`, `edit`,
 and `write` tools are guarded separately by deterministic rules only.
 
 The classifier is called through pi's internal classifier API
@@ -26,10 +28,10 @@ lands in review and is denied by default.
 ## How it works
 
 For every `bash` / `powershell` tool call the model makes, the command text is
-sent to the classifier as it was written. Nothing in the command path is decided
-by pattern matching: read-only commands (`ls`, `git status`) are scored like any
-other, and a command that looks dangerous (`sudo rm -rf /`) is not refused until
-the classifier says so.
+sent to the classifier as it was written. Apart from the two ownership rules
+below, nothing in the command path is decided by pattern matching: read-only
+commands (`ls`, `git status`) are scored like any other, and a command that looks
+dangerous (`sudo rm -rf /`) is not refused until the classifier says so.
 
 Verdict mapping: **block** on high-confidence secret exposure (`secrets >= 0.75`),
 on changes outside the working directory that are hard to undo
@@ -68,9 +70,27 @@ refused command; the reason (`Unsafe read: …`, `Forbidden: writes outside …`
 `Forbidden: this file is part of the enforcement code …`) goes to the audit log
 instead.
 
+## Deterministic shell rules
+
+Two commands are refused before the classifier sees them. Both are about
+ownership, not danger, so the refusal names the sanctioned route.
+
+**Worktrees.** `git worktree add`, `move`, `repair`, `lock`, and `unlock` are
+refused. Worktrees belong to pi: an `Agent` call with `isolation: "worktree"`
+creates one, copies the repo, and reports the branch. The rule reads the words
+of each statement, so `git -C <dir> worktree add` and `git.exe` match, and so
+does a command wrapped in `bash -c`, `pwsh -Command`, `cmd /c`, or
+`Start-Process`. `git worktree list` and `prune` stay allowed.
+
+**Directories outside the working directory.** `mkdir`, `md`, and
+`New-Item -ItemType Directory` are refused when the target resolves outside the
+working directory and outside the system temp directories, the same exception
+the write tool has. A preceding `cd` moves the base the later statements
+resolve against.
+
 ## What the model sees
 
-When a call cannot pass, the model receives exactly:
+When the classifier cannot pass a call, the model receives exactly:
 
 ```
 Denied
@@ -80,6 +100,22 @@ No scores, no reasons, no details, and no hint that a safety policy made the
 decision — a model that is told why it was refused learns to rephrase the same
 action until it passes, which is the bypass this guard exists to stop. The human
 review dialog may show risk lines and percentages.
+
+The two ownership rules are the exception, and the model receives their text
+instead:
+
+```
+Blocked: pi owns worktree creation. Do not run git worktree add, move, lock, or
+repair. For an isolated copy of the repo, pass isolation: "worktree" to the
+Agent tool; pi creates the worktree and reports the branch. If you need a
+worktree for another purpose, stop and report what you need and why.
+```
+
+Naming the route is safe here because the refused action and the sanctioned one
+are different mechanisms: no rephrasing of `git worktree add` turns it into an
+`Agent` call. Leaving it unnamed has the opposite effect, since the model
+retries the same command against another path. The directory rule reads the same
+way and ends with the same instruction to stop and report.
 
 ## Audit trail
 
@@ -140,8 +176,8 @@ Three modes, switched per session with a command:
   classifier cannot judge at all (outage, timeout, malformed answer), auto mode
   fails closed like everywhere else: with no human to ask, the command is
   refused rather than run unvetted.
-- `/guard:off` — nothing is checked at all: shell commands are not classified
-  and the read/write/edit rules are not applied.
+- `/guard:off` — nothing is checked at all: shell commands are not classified,
+  the ownership rules are skipped, and the read/write/edit rules are not applied.
 
 Every switch is confirmed on the console with `Guard is now ON`, `Guard is now
 AUTO`, or `Guard is now OFF`. Choosing **Allow and switch to auto** in a review
@@ -170,6 +206,11 @@ use. The widget updates immediately when a mode command is run.
   redacted first.
 - What a running program does after it starts is invisible to the guard; only
   the command line is judged. That is why `review` is a real tier, not a formality.
+- The ownership rules read the command text, so a path assembled at runtime
+  (`$p = "..\\wt"; git worktree add $p`) is not seen as one. The classifier
+  stays as the backstop for those.
+- A subagent started with `isolated: true`, or one whose `extensions:` leaves
+  pi-guard out, loads no guard at all. Its shell is unguarded.
 - Shadowing (a `rm` you wrote earlier in `./build/` on `PATH`) cannot be seen.
 - The guard protects the system from the model, not from the user.
 - The audit trail records only what the guard saw: the refused call's text, the

@@ -3,6 +3,7 @@ import { CommandGuard, type Shell, type Verdict } from "./src/guard.ts";
 import { classifierFor, type ModelRegistryLike } from "./src/classifier.ts";
 import { AXES, DENIED_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
+import { shellRuleFor, type ShellRule } from "./src/shell-rules.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { AuditTrail } from "./src/audit.ts";
 
@@ -173,6 +174,17 @@ export default function guardExtension(pi: ExtensionAPI): void {
     return { block: true as const, reason: DENIED_MESSAGE };
   }
 
+  /**
+   * Refusal for a deterministic rule. The model is told why, and what to do instead,
+   * because these rules name a capability the runtime owns rather than a level of
+   * danger: the sanctioned route is a different mechanism, so it cannot be rephrased
+   * into the refused one. The classifier path keeps the bare DENIED_MESSAGE.
+   */
+  function refuse(event: { toolCallId: string; toolName: string; input: unknown }, rule: ShellRule) {
+    audit.denied(event.toolName, event.input, guardMode, rule.name);
+    return { block: true as const, reason: rule.message };
+  }
+
   /** Notes an allowed shell call and lets it run. Allowed calls are not audited. */
   const allowShell = (): undefined => undefined;
 
@@ -197,6 +209,11 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if (!SHELL_TOOLS.includes(event.toolName)) return undefined;
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
+
+    // Deterministic rules come first: the classifier scores danger, and a worktree the
+    // model places itself is not dangerous, it is out of its remit.
+    const rule = shellRuleFor(command, cwd);
+    if (rule) return refuse(event, rule);
 
     const verdict = await guard.check(
       shellFor(event.toolName),

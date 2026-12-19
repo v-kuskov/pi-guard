@@ -45,7 +45,8 @@ export function readBlockReason(path: string): string | null {
   return isSecretFile(path) ? READ_BLOCK_MESSAGE : null;
 }
 
-function within(child: string, root: string): boolean {
+/** Whether `child` sits at or under `root`, case-insensitively on Windows. */
+export function isWithin(child: string, root: string): boolean {
   const c = process.platform === "win32" ? child.toLowerCase() : child;
   const r = process.platform === "win32" ? root.toLowerCase() : root;
   return c === r || c.startsWith(r + sep);
@@ -84,7 +85,7 @@ export function isTempPath(path: string): boolean {
   // own cwd and asks again, so it is never treated as temp here.
   if (!isAbsolute(clean)) return false;
   const target = resolve(clean);
-  return tempRoots().some((root) => within(target, root));
+  return tempRoots().some((root) => isWithin(target, root));
 }
 
 // pi's extension runner: the file that dispatches tool calls and enforces this guard's blocks.
@@ -96,7 +97,7 @@ const OWN_CODE = [join(OWN_ROOT, "index.ts"), join(OWN_ROOT, "package.json"), jo
 
 /** Whether `p` is enforcement code: the extension runner, or pi-guard's own code (absolute form). */
 function isProtectedPath(p: string): boolean {
-  return PROTECTED_RUNNER_RE.test(p) || OWN_CODE.some((root) => within(p, root));
+  return PROTECTED_RUNNER_RE.test(p) || OWN_CODE.some((root) => isWithin(p, root));
 }
 
 // Real path of `abs`: follows symlinks through existing parts (including a dangling final
@@ -127,7 +128,7 @@ async function escapesViaSymlink(target: string, cwd: string): Promise<boolean> 
   const cwdReal = await realpath(cwd).catch(() => null);
   if (!cwdReal) return false;
   const resolved = await resolveReal(resolve(cwd, target));
-  return resolved !== null && !within(resolved, cwdReal);
+  return resolved !== null && !isWithin(resolved, cwdReal);
 }
 
 /** Block reason for writing `path`, or null when the write stays under `cwd` and outside the enforcement code. */
