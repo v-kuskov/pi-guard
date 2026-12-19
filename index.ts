@@ -1,21 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CommandGuard, type Shell, type Verdict } from "./src/guard.ts";
-import { classifierFor, type ModelRegistryLike } from "./src/classifier.ts";
-import { AXES, DENIED_MESSAGE, REVIEW_THRESHOLD } from "./src/policy.ts";
+import { DENIED_MESSAGE } from "./src/policy.ts";
 import { readBlockReason, writeBlockReason } from "./src/file-guard.ts";
+import { splitRawCommands } from "./src/raw-commands.ts";
 import { shellRuleFor, type ShellRule } from "./src/shell-rules.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { AuditTrail } from "./src/audit.ts";
 
-const SHELL_TOOLS = ["bash", "powershell", "shell"];
-
 const DIALOG_HEADER = "This action is potentially dangerous:";
 const ALLOW_ONCE = "Allow once";
-const ALLOW_AUTO = "Allow and switch to auto";
 const DENY_CHOICE = "Deny";
-const DIALOG_CHOICES = [ALLOW_ONCE, ALLOW_AUTO, DENY_CHOICE];
-
-const DIALOG_TIMEOUT_MS = 120_000;
+const DIALOG_CHOICES = [ALLOW_ONCE, DENY_CHOICE];
 
 /** A component pi's footer renders. */
 interface FooterComponent {
@@ -26,8 +20,8 @@ interface FooterComponent {
 
 /** The slice of pi's UI surface the guard uses. */
 interface Ui {
-  select?: (title: string, options: string[], opts?: { timeout?: number }) => Promise<string | undefined>;
-  confirm?: (title: string, message: string, opts?: { timeout?: number }) => Promise<boolean>;
+  select?: (title: string, options: string[]) => Promise<string | undefined>;
+  confirm?: (title: string, message: string) => Promise<boolean>;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
   setFooter?: (
     factory: ((tui: unknown, theme: FooterTheme, footerData: FooterData) => FooterComponent) | undefined,
@@ -37,8 +31,6 @@ interface Ui {
 interface ToolCallCtx {
   cwd?: string;
   workingDirectory?: string;
-  signal?: AbortSignal;
-  modelRegistry: ModelRegistryLike;
   ui?: Ui;
 }
 
@@ -68,33 +60,13 @@ interface Api {
   ): void;
 }
 
-function shellFor(toolName: string): Shell {
-  return /power|pwsh/i.test(toolName) ? "powershell" : "bash";
-}
-
-function dangerLines(v: Verdict): string[] {
-  const lines: string[] = [];
-  if (v.classifierError) lines.push("Danger: unknown (the classifier could not verify this command).");
-  const flagged = AXES.map(({ field, risk }) => ({ risk, score: v[field] }))
-    .filter((axis): axis is { risk: string; score: number } => typeof axis.score === "number" && axis.score >= REVIEW_THRESHOLD)
-    .sort((a, b) => b.score - a.score);
-  for (const { risk, score } of flagged) lines.push(`Danger: ${Math.round(score * 100)}% - ${risk}.`);
-  if (!lines.length) lines.push("Danger: unknown (the classifier was unsure about this command).");
-  return lines;
-}
-
 export default function guardExtension(pi: ExtensionAPI): void {
-  const guard = new CommandGuard();
   const audit = new AuditTrail();
   // Inputs of calls that are still running, so a finished call can be described in the audit.
   const pendingInputs = new Map<string, unknown>();
 
-  /** Current guard mode. "on" asks a human; "auto" approves every review-tier command; "off" checks nothing. */
+  /** Current guard mode. "on" asks a human; "off" checks nothing. */
   let guardMode: GuardMode = "on";
-
-  /** Compact score line for the audit log: the model never sees it. */
-  const scoreText = (v: Verdict) =>
-    AXES.map(({ field }) => `${field}=${typeof v[field] === "number" ? (v[field] as number).toFixed(2) : "?"}`).join(" ");
 
   const api = pi as unknown as Api;
 
@@ -146,7 +118,6 @@ export default function guardExtension(pi: ExtensionAPI): void {
     });
   };
   registerMode("on", "on", "Guard is now ON");
-  registerMode("auto", "auto", "Guard is now AUTO");
   registerMode("off", "off", "Guard is now OFF");
 
   api.on("session_start", async (_event, ctx) => {
@@ -174,19 +145,11 @@ export default function guardExtension(pi: ExtensionAPI): void {
     return { block: true as const, reason: DENIED_MESSAGE };
   }
 
-  /**
-   * Refusal for a deterministic rule. The model is told why, and what to do instead,
-   * because these rules name a capability the runtime owns rather than a level of
-   * danger: the sanctioned route is a different mechanism, so it cannot be rephrased
-   * into the refused one. The classifier path keeps the bare DENIED_MESSAGE.
-   */
+  /** Existing ownership refusals remain until their dedicated removal ticket. */
   function refuse(event: { toolCallId: string; toolName: string; input: unknown }, rule: ShellRule) {
     audit.denied(event.toolName, event.input, guardMode, rule.name);
     return { block: true as const, reason: rule.message };
   }
-
-  /** Notes an allowed shell call and lets it run. Allowed calls are not audited. */
-  const allowShell = (): undefined => undefined;
 
   api.on("tool_call", async (event, ctx) => {
     if (guardMode === "off") return undefined;
@@ -206,69 +169,30 @@ export default function guardExtension(pi: ExtensionAPI): void {
         return block(event, reason);
       }
     }
-    if (!SHELL_TOOLS.includes(event.toolName)) return undefined;
+    if (event.toolName !== "bash") return undefined;
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
 
-    // Deterministic rules come first: the classifier scores danger, and a worktree the
-    // model places itself is not dangerous, it is out of its remit.
     const rule = shellRuleFor(command, cwd);
     if (rule) return refuse(event, rule);
 
-    const verdict = await guard.check(
-      shellFor(event.toolName),
-      command,
-      cwd,
-      classifierFor(ctx.modelRegistry, ctx.signal),
-    );
-    if (verdict.tier === "allow") return allowShell();
-    if (verdict.tier === "block") return block(event, `classifier block: ${scoreText(verdict)}`);
-    if (guardMode === "auto") {
-      // Auto mode approves every question the classifier actually judged.
-      // When the classifier could not judge at all (outage, timeout, malformed
-      // answer) it fails closed like everywhere else: on autopilot there is no
-      // human to ask, so the command is refused rather than run unvetted.
-      if (verdict.classifierError) return block(event, "classifier unavailable");
-      return allowShell();
-    }
-
-    const decision = await askHuman(ctx, command, verdict);
-    if (decision === "allow") return allowShell();
-    if (decision === "allow-auto") {
-      setMode("auto");
-      requestRender?.();
-      return allowShell();
-    }
-    return block(event, "denied by the human");
+    const approved = await askHuman(ctx, splitRawCommands(command));
+    return approved ? undefined : block(event, "denied by the human");
   });
 
-  async function askHuman(
-    ctx: ToolCallCtx,
-    command: string,
-    verdict: Verdict,
-  ): Promise<"allow" | "allow-auto" | "deny"> {
-    const ui = ctx.ui;
-    const message = [
-      DIALOG_HEADER,
-      "",
-      command,
-      "",
-      ...dangerLines(verdict),
-    ].join("\n");
+  async function askHuman(ctx: ToolCallCtx, commands: string[]): Promise<boolean> {
+    const message = [DIALOG_HEADER, "", ...commands].join("\n");
     try {
-      if (ui?.select) {
-        const choice = await ui.select(message, DIALOG_CHOICES, {
-          timeout: DIALOG_TIMEOUT_MS,
-        });
-        return choice === ALLOW_ONCE ? "allow" : choice === ALLOW_AUTO ? "allow-auto" : "deny";
+      if (ctx.ui?.select) {
+        const choice = await ctx.ui.select(message, DIALOG_CHOICES);
+        return choice === ALLOW_ONCE;
       }
-      if (ui?.confirm) {
-        const ok = await ui.confirm("pi-guard", message, { timeout: DIALOG_TIMEOUT_MS });
-        return ok ? "allow" : "deny";
+      if (ctx.ui?.confirm) {
+        return await ctx.ui.confirm("pi-guard", message);
       }
     } catch {
-      return "deny";
+      return false;
     }
-    return "deny";
+    return false;
   }
 }

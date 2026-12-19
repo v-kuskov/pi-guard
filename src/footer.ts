@@ -9,10 +9,10 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
  * with a custom component (ctx.ui.setFooter). This module reproduces pi's
  * default footer rendering and inserts a colored guard-mode badge right after
  * the context percentage, using pi's own theme tokens so the colors match the
- * active UI theme (success/warning/error from the pi color palette).
+ * active UI theme (success/error from the pi color palette).
  */
 
-export type GuardMode = "on" | "auto" | "off";
+export type GuardMode = "on" | "off";
 
 /** The part of pi's Theme the footer uses. */
 export interface FooterTheme {
@@ -117,12 +117,10 @@ function sessionTotals(ctx: FooterContext): { totals: Totals; latestCacheHitRate
 
 /**
  * The colored guard-mode badge. The colors are pi's semantic theme tokens:
- * success (green, safety), warning (yellow, caution), error (red, danger).
+ * success (green, safety) and error (red, danger).
  */
 export function guardBadge(mode: GuardMode, theme: FooterTheme): string {
   switch (mode) {
-    case "auto":
-      return theme.fg("warning", "Guard AUTO");
     case "off":
       return theme.fg("error", "NO GUARD");
     case "on":
