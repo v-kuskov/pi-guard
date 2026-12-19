@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { WRITE_BLOCK_MESSAGE, readRefusal, writeRefusal } from "./src/file-guard.ts";
-import { splitRawCommands } from "./src/raw-commands.ts";
+import { splitRawCommandInput } from "./src/raw-commands.ts";
 import { renderFooter, type FooterContext, type FooterData, type FooterTheme, type GuardMode } from "./src/footer.ts";
 import { loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
 import { analyzeCommands, type CommandAnalysis } from "./src/command-analysis.ts";
@@ -197,10 +197,10 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if (config.invalid) return block();
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
-    if (await modifiesGuardConfig(command, cwd)) return block();
+    const split = await splitRawCommandInput(command);
+    if (modifiesGuardConfig(split, cwd)) return block();
 
-    const commands = await splitRawCommands(command);
-    const analyses = await analyzeCommands(commands, config, cwd);
+    const analyses = await analyzeCommands(split.commands, config, cwd);
     if (analyses.some((analysis) => analysis.outcome === "deny")) {
       return block();
     }
