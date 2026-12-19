@@ -1,4 +1,5 @@
 import { LangVariant, parse, type CallExpr, type Word } from "sh-syntax";
+import { isSafeSearchPath } from "./file-guard.ts";
 import { commandPolicyDecision, type GuardConfig } from "./session-config.ts";
 
 export type CommandOutcome = "deny" | "allow" | "read-only" | "ask";
@@ -12,17 +13,18 @@ export interface CommandAnalysis {
 export async function analyzeCommands(
   rawCommands: readonly string[],
   config: GuardConfig,
+  cwd = process.cwd(),
 ): Promise<CommandAnalysis[]> {
   const analyses: CommandAnalysis[] = [];
   for (const raw of rawCommands) {
     const policy = commandPolicyDecision(raw, config);
-    const outcome = policy === "ask" && (await isReadOnlyCommand(raw)) ? "read-only" : policy;
+    const outcome = policy === "ask" && (await isReadOnlyCommand(raw, cwd)) ? "read-only" : policy;
     analyses.push({ raw, outcome });
   }
   return analyses;
 }
 
-async function isReadOnlyCommand(raw: string): Promise<boolean> {
+async function isReadOnlyCommand(raw: string, cwd: string): Promise<boolean> {
   let file;
   try {
     file = await parse(raw, { variant: LangVariant.LangBash, recoverErrors: 0 });
@@ -50,6 +52,10 @@ async function isReadOnlyCommand(raw: string): Promise<boolean> {
   }
   if (args[0].value === "ls") return !!parseOptions(args.slice(1), LS_OPTIONS);
   if (args[0].value === "git") return isSafeGit(args.slice(1));
+  if (args[0].value === "grep") return isSafeGrep(args.slice(1), cwd);
+  if (args[0].value === "rg") return isSafeRg(args.slice(1), cwd);
+  if (args[0].value === "find") return isSafeFind(args.slice(1), cwd);
+  if (args[0].value === "fd") return isSafeFd(args.slice(1), cwd);
   return false;
 }
 
@@ -198,6 +204,182 @@ function validOptionValue(option: Option, value: string): boolean {
 
 const numeric = /^[0-9]+$/;
 const similarity = /^(?:[0-9]+%?)?$/;
+const GREP_OPTIONS: OptionTable = withShortFlags("EFGHIPabchilLnoqrsvwxzTUZu", {
+  "-e": required(),
+  "-m": required(undefined, numeric),
+  "-d": required(["read", "skip"]),
+  "-D": required(["read", "skip"]),
+  "-B": required(undefined, numeric),
+  "-A": required(undefined, numeric),
+  "-C": required(undefined, numeric),
+  "--extended-regexp": flag(),
+  "--fixed-strings": flag(),
+  "--basic-regexp": flag(),
+  "--perl-regexp": flag(),
+  "--regexp": required(),
+  "--ignore-case": flag(),
+  "--word-regexp": flag(),
+  "--line-regexp": flag(),
+  "--null-data": flag(),
+  "--no-messages": flag(),
+  "--invert-match": flag(),
+  "--max-count": required(undefined, numeric),
+  "--byte-offset": flag(),
+  "--line-number": flag(),
+  "--line-buffered": flag(),
+  "--with-filename": flag(),
+  "--no-filename": flag(),
+  "--only-matching": flag(),
+  "--quiet": flag(),
+  "--silent": flag(),
+  "--text": flag(),
+  "--binary-files": required(["binary", "text", "without-match"]),
+  "--directories": required(["read", "skip"]),
+  "--devices": required(["read", "skip"]),
+  "--recursive": flag(),
+  "--include": required(),
+  "--exclude": required(),
+  "--exclude-dir": required(),
+  "--files-without-match": flag(),
+  "--files-with-matches": flag(),
+  "--count": flag(),
+  "--initial-tab": flag(),
+  "--null": flag(),
+  "--before-context": required(undefined, numeric),
+  "--after-context": required(undefined, numeric),
+  "--context": required(undefined, numeric),
+  "--color": optional(["always", "never", "auto"]),
+  "--colour": optional(["always", "never", "auto"]),
+  "--binary": flag(),
+  "--unix-byte-offsets": flag(),
+});
+
+const RG_OPTIONS: OptionTable = withShortFlags("abcFiIlnNopqsvwxSU", {
+  "-e": required(),
+  "-E": required(),
+  "-g": required(),
+  "-m": required(undefined, numeric),
+  "-t": required(),
+  "-T": required(),
+  "-j": required(undefined, numeric),
+  "-r": required(),
+  "-d": required(undefined, numeric),
+  "-A": required(undefined, numeric),
+  "-B": required(undefined, numeric),
+  "-C": required(undefined, numeric),
+  "-M": required(undefined, numeric),
+  "--regexp": required(),
+  "--glob": required(),
+  "--iglob": required(),
+  "--type": required(),
+  "--type-not": required(),
+  "--max-count": required(undefined, numeric),
+  "--max-depth": required(undefined, numeric),
+  "--after-context": required(undefined, numeric),
+  "--before-context": required(undefined, numeric),
+  "--context": required(undefined, numeric),
+  "--max-columns": required(undefined, numeric),
+  "--threads": required(undefined, numeric),
+  "--replace": required(),
+  "--text": flag(),
+  "--no-text": flag(),
+  "--fixed-strings": flag(),
+  "--no-fixed-strings": flag(),
+  "--ignore-case": flag(),
+  "--case-sensitive": flag(),
+  "--smart-case": flag(),
+  "--line-number": flag(),
+  "--no-line-number": flag(),
+  "--column": flag(),
+  "--no-column": flag(),
+  "--with-filename": flag(),
+  "--no-filename": flag(),
+  "--heading": flag(),
+  "--no-heading": flag(),
+  "--count": flag(),
+  "--count-matches": flag(),
+  "--files-with-matches": flag(),
+  "--files-without-match": flag(),
+  "--files": flag(),
+  "--only-matching": flag(),
+  "--quiet": flag(),
+  "--invert-match": flag(),
+  "--word-regexp": flag(),
+  "--line-regexp": flag(),
+  "--multiline": flag(),
+  "--no-multiline": flag(),
+  "--hidden": flag(),
+  "--no-hidden": flag(),
+  "--no-ignore": flag(),
+  "--no-ignore-vcs": flag(),
+  "--no-ignore-parent": flag(),
+  "--no-ignore-global": flag(),
+  "--no-ignore-dot": flag(),
+  "--no-ignore-exclude": flag(),
+  "--color": required(["always", "never", "auto", "ansi"]),
+  "--colors": required(),
+  "--no-config": flag(),
+  "--null": flag(),
+  "--passthru": flag(),
+  "--max-columns-preview": flag(),
+  "--sort": required(["none", "path", "modified", "accessed", "created"]),
+  "--sortr": required(["none", "path", "modified", "accessed", "created"]),
+});
+
+const FD_OPTIONS: OptionTable = withShortFlags("HIisgFap01q", {
+  "-d": required(undefined, numeric),
+  "-E": required(),
+  "-t": required(),
+  "-e": required(),
+  "-S": required(),
+  "-c": required(["auto", "always", "never"]),
+  "-j": required(undefined, numeric),
+  "--hidden": flag(),
+  "--no-ignore": flag(),
+  "--case-sensitive": flag(),
+  "--ignore-case": flag(),
+  "--glob": flag(),
+  "--fixed-strings": flag(),
+  "--absolute-path": flag(),
+  "--no-ignore-vcs": flag(),
+  "--no-require-git": flag(),
+  "--no-ignore-parent": flag(),
+  "--unrestricted": flag(),
+  "--regex": flag(),
+  "--and": required(),
+  "--relative-path": flag(),
+  "--no-follow": flag(),
+  "--full-path": flag(),
+  "--print0": flag(),
+  "--max-depth": required(undefined, numeric),
+  "--min-depth": required(undefined, numeric),
+  "--exact-depth": required(undefined, numeric),
+  "--exclude": required(),
+  "--prune": flag(),
+  "--type": required(),
+  "--extension": required(),
+  "--size": required(),
+  "--changed-within": required(),
+  "--change-newer-than": required(),
+  "--newer": required(),
+  "--changed-after": required(),
+  "--changed-before": required(),
+  "--change-older-than": required(),
+  "--older": required(),
+  "--format": required(),
+  "--color": required(["auto", "always", "never"]),
+  "--hyperlink": optional(["auto", "always", "never"]),
+  "--ignore-contain": required(),
+  "--threads": required(undefined, numeric),
+  "--max-results": required(undefined, numeric),
+  "--quiet": flag(),
+  "--has-results": flag(),
+  "--show-errors": flag(),
+  "--path-separator": required(),
+  "--strip-cwd-prefix": optional(["auto", "always", "never"]),
+  "--one-file-system": flag(),
+});
+
 const LS_OPTIONS: OptionTable = withShortFlags("aAbBcCdDfFgGhHiIkKlLmnNoOpqQrRsStTuUvxX1Z", {
   "-I": required(),
   "-T": required(undefined, numeric),
@@ -564,6 +746,94 @@ function isSafeGit(args: StaticWord[]): boolean {
   if (subcommand.value === "remote") return isSafeGitRemote(rest);
   if (subcommand.value === "rev-parse") return isSafeGitRevParse(rest);
   return false;
+}
+
+async function isSafeGrep(args: StaticWord[], cwd: string): Promise<boolean> {
+  const parsed = parseOptions(args, GREP_OPTIONS, true);
+  if (!parsed || parsed.separated || parsed.operands.length < 1 || process.env.GREP_OPTIONS) return false;
+  const patternOptions = ["-e", "--regexp"].filter((name) => parsed.values.has(name)).length;
+  const paths = patternOptions > 0 ? parsed.operands : parsed.operands.slice(1);
+  if (paths.some((path) => path.value === "-")) return false;
+  const recursive = parsed.values.has("-r") || parsed.values.has("--recursive");
+  const searchPaths = paths.length > 0 ? paths : recursive ? [{ value: ".", literal: true, safeLiteral: true }] : [];
+  if (searchPaths.length === 0) return false;
+  for (const path of searchPaths) {
+    if (!(await isSafeSearchPath(path.value, cwd))) return false;
+  }
+  return true;
+}
+
+async function isSafeRg(args: StaticWord[], cwd: string): Promise<boolean> {
+  const parsed = parseOptions(args, RG_OPTIONS);
+  if (!parsed || parsed.separated) return false;
+  if (process.env.RIPGREP_CONFIG_PATH && !parsed.values.has("--no-config")) return false;
+  const hasPattern = parsed.values.has("-e") || parsed.values.has("--regexp");
+  const filesOnly = parsed.values.has("--files");
+  if (!hasPattern && !filesOnly && parsed.operands.length === 0) return false;
+  const paths = hasPattern || filesOnly ? parsed.operands : parsed.operands.slice(1);
+  if (paths.some((path) => path.value === "-")) return false;
+  const searchPaths = paths.length > 0 ? paths : [{ value: ".", literal: true, safeLiteral: true }];
+  for (const path of searchPaths) {
+    if (!(await isSafeSearchPath(path.value, cwd))) return false;
+  }
+  return true;
+}
+
+async function isSafeFd(args: StaticWord[], cwd: string): Promise<boolean> {
+  const parsed = parseOptions(args, FD_OPTIONS);
+  if (!parsed || parsed.separated) return false;
+  const paths = parsed.operands.slice(1);
+  const searchPaths = paths.length > 0 ? paths : [{ value: ".", literal: true, safeLiteral: true }];
+  for (const path of searchPaths) {
+    if (!(await isSafeSearchPath(path.value, cwd))) return false;
+  }
+  return true;
+}
+
+const FIND_FLAGS = new Set([
+  "-daystart", "-depth", "-mount", "-noleaf", "-xdev", "-ignore_readdir_race",
+  "-noignore_readdir_race", "-nowarn", "-empty", "-false", "-nouser", "-nogroup",
+  "-readable", "-writable", "-executable", "-true", "-print", "-print0", "-ls",
+  "-prune", "-quit", "-a", "-and", "-o", "-or", "-not", "!", "(", ")", ",",
+]);
+const FIND_VALUES = new Set([
+  "-maxdepth", "-mindepth", "-amin", "-atime", "-cmin", "-ctime", "-mmin", "-mtime",
+  "-gid", "-group", "-inum", "-links", "-uid", "-user", "-used", "-size",
+  "-name", "-iname", "-lname", "-ilname", "-path", "-ipath", "-wholename",
+  "-iwholename", "-regex", "-iregex", "-regextype", "-type", "-xtype", "-perm",
+  "-context", "-fstype", "-printf",
+]);
+const FIND_PATH_VALUES = new Set(["-anewer", "-cnewer", "-newer"]);
+
+async function isSafeFind(args: StaticWord[], cwd: string): Promise<boolean> {
+  if (args.some((arg) => !arg.safeLiteral)) return false;
+  let index = 0;
+  while (["-H", "-L", "-P"].includes(args[index]?.value)) {
+    if (args[index].value !== "-P") return false;
+    index++;
+  }
+  const paths: StaticWord[] = [];
+  while (index < args.length && !args[index].value.startsWith("-") && !["!", "("].includes(args[index].value)) {
+    paths.push(args[index++]);
+  }
+  if (paths.length === 0) paths.push({ value: ".", literal: true, safeLiteral: true });
+  for (let rest = index; rest < args.length; rest++) {
+    const arg = args[rest].value;
+    if (FIND_FLAGS.has(arg)) continue;
+    const newerFile = /^-newer[aBcm][aBcm]$/.test(arg);
+    const newerTimestamp = /^-newer[aBcm]t$/.test(arg);
+    if (FIND_VALUES.has(arg) || FIND_PATH_VALUES.has(arg) || newerFile || newerTimestamp) {
+      const value = args[++rest];
+      if (!value?.safeLiteral || !value.value) return false;
+      if ((FIND_PATH_VALUES.has(arg) || newerFile) && !(await isSafeSearchPath(value.value, cwd))) return false;
+      continue;
+    }
+    return false;
+  }
+  for (const path of paths) {
+    if (!(await isSafeSearchPath(path.value, cwd))) return false;
+  }
+  return true;
 }
 
 function isSingleGitRevision(value: string): boolean {

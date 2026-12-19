@@ -104,7 +104,7 @@ test("compound calls show configured, read-only, and approval outcomes with one 
   assert.equal(denied.calls.length, 0, "deny beats both allow and read-only analysis");
 });
 
-test("mutating, deferred Git, and search commands still require approval", async (t) => {
+test("mutating and deferred Git commands still require approval", async (t) => {
   const { api, cwd } = await setup(t);
   const h = api.handlers.get("tool_call")!;
   for (const command of [
@@ -114,10 +114,6 @@ test("mutating, deferred Git, and search commands still require approval", async
     "git reset --hard HEAD",
     "git clean -fd",
     "git update-index --refresh",
-    "grep needle src/index.ts",
-    "rg needle src",
-    "find . -name '*.ts'",
-    "fd needle",
   ]) {
     await assertCommandOutcome(h, cwd, command, false);
   }

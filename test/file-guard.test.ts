@@ -8,6 +8,7 @@ import {
   PROTECTED_WRITE_MESSAGE,
   READ_BLOCK_MESSAGE,
   WRITE_BLOCK_MESSAGE,
+  isSafeSearchPath,
   readBlockReason,
   writeBlockReason,
 } from "../src/file-guard.ts";
@@ -40,6 +41,47 @@ test("reads of ordinary files and templates pass", () => {
   for (const p of ["src/index.ts", ".env.example", "README.md", "config.yaml"]) {
     assert.equal(readBlockReason(p), null, p);
   }
+});
+
+test("search paths require existing cwd-confined non-secret targets", async (t) => {
+  const { proj, outside } = await tempProject(t);
+  await mkdir(join(proj, "src"));
+  await writeFile(join(proj, "src", "input.txt"), "needle");
+  await writeFile(join(proj, ".env"), "SECRET=value");
+  assert.equal(await isSafeSearchPath("src/input.txt", proj), true);
+  assert.equal(await isSafeSearchPath("src", proj), true);
+  assert.equal(await isSafeSearchPath(".env", proj), false);
+  assert.equal(await isSafeSearchPath("missing.txt", proj), false);
+  assert.equal(await isSafeSearchPath(outside, proj), false);
+});
+
+test("search trees reject secret descendants and escaping symlinks", async (t) => {
+  const { proj, outside } = await tempProject(t);
+  await mkdir(join(proj, "src"));
+  await writeFile(join(proj, "src", ".env"), "SECRET=value");
+  assert.equal(await isSafeSearchPath("src", proj), false);
+  await rm(join(proj, "src", ".env"));
+  try {
+    await symlink(outside, join(proj, "src", "escape"), process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    t.skip("directory symlinks cannot be created here");
+    return;
+  }
+  assert.equal(await isSafeSearchPath("src", proj), false);
+});
+
+test("search trees inspect descendants behind internal directory symlinks", async (t) => {
+  const { proj } = await tempProject(t);
+  await mkdir(join(proj, "actual"));
+  await mkdir(join(proj, "src"));
+  await writeFile(join(proj, "actual", ".env"), "SECRET=value");
+  try {
+    await symlink(join(proj, "actual"), join(proj, "src", "internal"), process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    t.skip("directory symlinks cannot be created here");
+    return;
+  }
+  assert.equal(await isSafeSearchPath("src", proj), false);
 });
 
 test("writes inside the working directory pass", async () => {

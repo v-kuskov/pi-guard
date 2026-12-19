@@ -237,7 +237,7 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if (rule) return refuse(event, rule);
 
     const commands = splitRawCommands(command);
-    const analyses = await analyzeCommands(commands, config);
+    const analyses = await analyzeCommands(commands, config, cwd);
     if (analyses.some((analysis) => analysis.outcome === "deny")) {
       return block(event, "denied by guard configuration");
     }
