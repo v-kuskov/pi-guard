@@ -419,6 +419,116 @@ const GIT_SHOW_OPTIONS: OptionTable = omitOptions(
   "--no-walk", "--do-walk",
 );
 
+const GIT_BRANCH_OPTIONS: OptionTable = withShortFlags("vli", {
+  "--verbose": flag(),
+  "--list": flag(),
+  "--show-current": flag(),
+  "--color": optional(["always", "auto", "never"]),
+  "--no-color": flag(),
+  "--ignore-case": flag(),
+  "--omit-empty": flag(),
+  "--column": optional(undefined, /^(always|auto|never)(,(column|dense|nodense)){0,2}$/),
+  "--no-column": flag(),
+  "--sort": required(),
+  "--abbrev": optional(undefined, numeric),
+  "--no-abbrev": flag(),
+  "--format": required(),
+});
+
+function isSafeGitBranch(args: StaticWord[]): boolean {
+  if (args.length === 1 && args[0].literal && args[0].value === "--show-current") return true;
+  const parsed = parseOptions(args, GIT_BRANCH_OPTIONS);
+  if (!parsed || parsed.values.has("--show-current")) return false;
+  const patterns = [...parsed.operands, ...parsed.paths];
+  return patterns.length === 0 || parsed.values.has("--list") || parsed.values.has("-l");
+}
+
+function isSafeGitRemote(args: StaticWord[]): boolean {
+  return args.length === 0 || (args.length === 1 && args[0].literal &&
+    (args[0].value === "-v" || args[0].value === "--verbose"));
+}
+
+const GIT_REV_PARSE_STATE_OPTIONS = new Set([
+  "--is-inside-git-dir",
+  "--is-inside-work-tree",
+  "--is-bare-repository",
+  "--is-shallow-repository",
+  "--local-env-vars",
+  "--show-ref-format",
+  "--show-ref-storage-format",
+  "--show-object-storage-format",
+]);
+const GIT_REV_PARSE_REF_OPTIONS = new Set(["--all", "--branches", "--tags", "--remotes"]);
+
+function isDirectGitRevParseRevision(value: string): boolean {
+  if (/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/.test(value) || value === "HEAD") return true;
+  if (!isSingleGitRevision(value) || /[~^:]/.test(value)) return false;
+  return !value.endsWith(".") && value.split("/").every((component) =>
+    !!component && component !== "." && component !== ".." &&
+    !component.startsWith(".") && !component.endsWith(".lock"),
+  );
+}
+
+function isSafeGitRevParse(args: StaticWord[]): boolean {
+  if (args.length === 0 || args.some((arg) => !arg.safeLiteral)) return false;
+  if (args.length === 1 && GIT_REV_PARSE_STATE_OPTIONS.has(args[0].value)) return args[0].literal;
+  if (/^--show-object-format(?:=(?:storage|input|output|compat))?$/.test(args[0]?.value) && args.length === 1) {
+    return args[0].literal;
+  }
+  if (args.every((arg) => arg.literal && GIT_REV_PARSE_REF_OPTIONS.has(arg.value))) return true;
+
+  let index = 0;
+  let mode: "object" | "abbrev-ref" | "symbolic-full-name" | undefined;
+  let quiet = false;
+  let revisions = 0;
+  let endOfOptions = false;
+  for (; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.literal) return false;
+    const value = arg.value;
+    if (endOfOptions) {
+      if (mode === undefined || !isDirectGitRevParseRevision(value)) return false;
+      revisions++;
+      continue;
+    }
+    if (value === "--end-of-options") {
+      if (mode === undefined || endOfOptions) return false;
+      endOfOptions = true;
+      continue;
+    }
+    if (value === "--verify") {
+      if (mode !== undefined && mode !== "object") return false;
+      mode = "object";
+      continue;
+    }
+    if (value === "--quiet" || value === "-q") {
+      if (mode !== undefined && mode !== "object") return false;
+      quiet = true;
+      continue;
+    }
+    const short = value.match(/^--short(?:=([0-9]+))?$/);
+    if (short) {
+      if ((mode !== undefined && mode !== "object") || (short[1] !== undefined && Number(short[1]) < 4)) return false;
+      mode = "object";
+      continue;
+    }
+    const abbrevRef = value.match(/^--abbrev-ref(?:=(strict|loose))?$/);
+    if (abbrevRef) {
+      if (mode !== undefined) return false;
+      mode = "abbrev-ref";
+      continue;
+    }
+    if (value === "--symbolic-full-name") {
+      if (mode !== undefined) return false;
+      mode = "symbolic-full-name";
+      continue;
+    }
+    if (!isDirectGitRevParseRevision(value)) return false;
+    revisions++;
+  }
+  return revisions === 1 && (mode !== undefined || args.length === 1) && (!quiet || mode === "object");
+}
+
 function isSafeGit(args: StaticWord[]): boolean {
   if (args.some((arg) => !arg.safeLiteral)) return false;
   let index = 0;
@@ -450,6 +560,9 @@ function isSafeGit(args: StaticWord[]): boolean {
     const parsed = parseOptions(rest, GIT_SHOW_OPTIONS, true);
     return !!parsed && parsed.operands.every((arg) => isSafeGitShowObject(arg.value));
   }
+  if (subcommand.value === "branch") return isSafeGitBranch(rest);
+  if (subcommand.value === "remote") return isSafeGitRemote(rest);
+  if (subcommand.value === "rev-parse") return isSafeGitRevParse(rest);
   return false;
 }
 
