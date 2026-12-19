@@ -197,9 +197,9 @@ export default function guardExtension(pi: ExtensionAPI): void {
     if (config.invalid) return block();
     const command = event.input?.command;
     if (typeof command !== "string" || !command.trim()) return undefined;
-    if (modifiesGuardConfig(command, cwd)) return block();
+    if (await modifiesGuardConfig(command, cwd)) return block();
 
-    const commands = splitRawCommands(command);
+    const commands = await splitRawCommands(command);
     const analyses = await analyzeCommands(commands, config, cwd);
     if (analyses.some((analysis) => analysis.outcome === "deny")) {
       return block();

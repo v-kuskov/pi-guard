@@ -184,10 +184,8 @@ export async function writeBlockReason(path: string, cwd: string): Promise<strin
   const real = await resolveReal(target);
   if (real !== null && configPaths.some((configPath) => isWithin(real, configPath))) return "guard configuration";
   if (real !== null && isProtectedPath(real)) return PROTECTED_WRITE_MESSAGE;
-  // A recognized temp spelling ($env:TEMP\x, %TEMP%\x) is allowed
-  // outright, unless the rest of the path walks back out of it.
-  const tempForm = clean.match(TEMP_FORM_RE);
-  if (tempForm && !/(^|[\\/])\.\.([\\/]|$)/.test(clean.slice(tempForm[0].length))) return null;
+  // Recognized temp spellings are expanded above and then checked by real path,
+  // just like absolute paths: no temp alias may bypass symlink or code protection.
   // System temp is disposable scratch, allowed from anywhere (the shell may already have
   // written there, so refusing it here only teaches the model to route around the tool).
   // A link can still move a temp-looking path somewhere else, so the real path decides.

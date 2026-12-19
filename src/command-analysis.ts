@@ -50,12 +50,7 @@ async function isReadOnlyCommand(raw: string, cwd: string): Promise<boolean> {
   if (args[0].value === "pwd") {
     return args.slice(1).every((arg) => arg.literal && arg.safeLiteral && /^-[LP]+$/.test(arg.value));
   }
-  if (args[0].value === "ls") {
-    const parsed = parseOptions(args.slice(1), LS_OPTIONS, false, process.env.POSIXLY_CORRECT !== undefined);
-    // ls has no path-scoped auto-approval policy. Once POSIX getopt stops at
-    // an operand, later option-like words are paths too, so require review.
-    return !!parsed && (!parsed.stoppedAtOperand || parsed.paths.length === 0);
-  }
+  if (args[0].value === "ls") return isRecognizedLs(args.slice(1), cwd);
   if (args[0].value === "git") return isSafeGit(args.slice(1));
   if (args[0].value === "grep") return isSafeGrep(args.slice(1), cwd);
   if (args[0].value === "rg") return isSafeRg(args.slice(1), cwd);
@@ -760,6 +755,23 @@ function isSafeGit(args: StaticWord[]): boolean {
   if (subcommand.value === "remote") return isSafeGitRemote(rest);
   if (subcommand.value === "rev-parse") return isSafeGitRevParse(rest);
   return false;
+}
+
+const currentDirectory = { value: ".", literal: true, safeLiteral: true };
+
+async function validateScopedSearchPaths(paths: StaticWord[], cwd: string): Promise<boolean> {
+  for (const path of paths) {
+    if (path.value === "-" || !(await isSafeSearchPath(path.value, cwd))) return false;
+  }
+  return true;
+}
+
+async function isRecognizedLs(args: StaticWord[], cwd: string): Promise<boolean> {
+  const parsed = parseOptions(args, LS_OPTIONS, false, process.env.POSIXLY_CORRECT !== undefined);
+  if (!parsed || (parsed.stoppedAtOperand && parsed.paths.length > 0)) return false;
+  // Once POSIX getopt stops at an operand, later option-like words are paths too.
+  const paths = [...parsed.operands, ...parsed.paths];
+  return validateScopedSearchPaths(paths.length > 0 ? paths : [currentDirectory], cwd);
 }
 
 async function isSafeGrep(args: StaticWord[], cwd: string): Promise<boolean> {

@@ -106,6 +106,32 @@ test("temp symlink escapes and config symlink aliases are refused", async (t) =>
   assert.equal(await writeBlockReason(userConfigLink, project), "guard configuration");
 });
 
+test("TEMP-form symlink escapes receive the same refusal as absolute paths", async (t) => {
+  const { api, root, project, outside } = await setup(t);
+  const previousTemp = process.env.TEMP;
+  process.env.TEMP = root;
+  t.after(() => {
+    if (previousTemp === undefined) delete process.env.TEMP;
+    else process.env.TEMP = previousTemp;
+  });
+  const escape = join(root, "escape");
+  try {
+    await symlink(outside, escape, process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    t.skip("directory symlinks cannot be created here");
+    return;
+  }
+  const h = api.handlers.get("tool_call")!;
+  const sep = process.platform === "win32" ? "\\" : "/";
+  const alias = `%TEMP%${sep}escape${sep}owned.txt`;
+  const absolute = join(escape, "owned.txt");
+  const expected = { block: true, reason: WRITE_BLOCK_MESSAGE };
+  assert.deepEqual(await h(fileCall("write", absolute), { cwd: project }), expected);
+  assert.deepEqual(await h(fileCall("write", alias), { cwd: project }), expected);
+  assert.deepEqual(await h(fileCall("edit", alias), { cwd: project }), expected);
+  assert.equal(await h(fileCall("write", `%TEMP%${sep}ordinary.txt`), { cwd: project }), undefined);
+});
+
 test("allow patterns cannot permit bash redirection to guard configuration", async (t) => {
   const { api, project, agentDir } = await setup(t);
   await mkdir(join(project, ".pi"), { recursive: true });
@@ -128,6 +154,15 @@ test("allow patterns cannot permit bash redirection to guard configuration", asy
     "rm " + JSON.stringify(userConfig),
     "rm -rf .pi",
     "cp guard.json .pi",
+    "cp -t .pi /tmp/guard-source.json",
+    "cp -t.pi /tmp/guard-source.json",
+    "cp --target-directory .pi /tmp/guard-source.json",
+    "cp --target-directory=.pi /tmp/guard-source.json",
+    "cp .pi/guard.json /tmp/guard-backup.json",
+    "mv .pi/guard.json /tmp/guard-backup.json",
+    "copy .pi/guard.json /tmp/guard-backup.json",
+    "move .pi/guard.json /tmp/guard-backup.json",
+    "cp -t /tmp .pi/guard.json",
   ];
   if (process.platform === "win32") {
     commands.push(
