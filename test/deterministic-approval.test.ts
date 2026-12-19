@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import guardExtension from "../index.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type CommandHandler = (args: string, ctx: unknown) => Promise<void>;
@@ -93,6 +94,65 @@ test("approval choices are Allow once and Deny with no automatic timeout", async
   assert.equal("timeout" in (calls[0].opts ?? {}), false);
 });
 
+test("RPC confirmation is plain multiline, complete, explicitly non-scrolling, and has no timeout", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const calls: Array<{ title: string; message: string; opts?: { timeout?: number } }> = [];
+  let customCalled = false;
+  let selectCalled = false;
+  const result = await h(
+    bash("pwd && npm test && echo review"),
+    {
+      cwd: "/project",
+      mode: "rpc",
+      hasUI: true,
+      ui: {
+        async custom() {
+          customCalled = true;
+          return true;
+        },
+        async select() {
+          selectCalled = true;
+          return "Allow once";
+        },
+        async confirm(title: string, message: string, opts?: { timeout?: number }) {
+          calls.push({ title, message, opts });
+          return true;
+        },
+      },
+    },
+  );
+  assert.equal(result, undefined);
+  assert.equal(customCalled, false, "RPC must not select the TUI-only custom component");
+  assert.equal(selectCalled, false, "RPC uses confirmation, not the old select fallback");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].message, /non-scrolling/i);
+  assert.deepEqual(calls[0].message.split("\n").slice(-5, -2), [
+    "pwd [read-only]",
+    "npm test [approval required]",
+    "echo review [approval required]",
+  ]);
+  assert.equal(calls[0].opts, undefined);
+});
+
+test("print and JSON modes fail closed even if a UI stub attempts approval", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  for (const mode of ["print", "json"]) {
+    let dialogs = 0;
+    const result = await h(bash("npm test"), {
+      cwd: "/project",
+      mode,
+      hasUI: false,
+      ui: {
+        async custom() { dialogs++; return true; },
+        async confirm() { dialogs++; return true; },
+        async select() { dialogs++; return "Allow once"; },
+      },
+    });
+    assert.deepEqual(result, { block: true, reason: "Denied" }, mode);
+    assert.equal(dialogs, 0, `${mode} has no human approval UI`);
+  }
+});
+
 test("confirmation fallback receives raw commands and no automatic timeout", async (t) => {
   const h = (await setup(t)).handlers.get("tool_call")!;
   const calls: Array<{ title: string; message: string; opts?: { timeout?: number } }> = [];
@@ -131,6 +191,205 @@ test("approval fails closed when UI is missing or throws", async (t) => {
     await h(bash("npm test"), { cwd: "/project", ui: { select: async () => { throw new Error("UI closed"); } } }),
     { block: true, reason: "Denied" },
   );
+});
+
+interface CapturedComponent {
+  render(width: number): readonly string[];
+  handleInput?(data: string): void;
+  invalidate?(): void;
+}
+
+function tuiApprovalContext(commandCount = 3, commandOverride?: string, terminalRows = 12) {
+  const ESC = String.fromCharCode(27);
+  let component: CapturedComponent | undefined;
+  let options: { overlay?: boolean; overlayOptions?: { maxHeight?: number | string }; blocked?: unknown } | undefined;
+  let factoryCalls = 0;
+  let fallbackCalls = 0;
+  const keybindings = {
+    matches(data: string, binding: string) {
+      const keys: Record<string, string[]> = {
+        "tui.select.up": [ESC + "[A"],
+        "tui.select.down": [ESC + "[B"],
+        "tui.select.pageUp": [ESC + "[5~"],
+        "tui.select.pageDown": [ESC + "[6~"],
+        "tui.select.confirm": ["\r", "\n"],
+        "tui.select.cancel": [ESC, String.fromCharCode(3)],
+      };
+      return keys[binding]?.includes(data) ?? false;
+    },
+  };
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  };
+  const tui = {
+    terminal: { rows: terminalRows, columns: 100 },
+    requestRender() {},
+  };
+  const ctx = {
+    cwd: "/project",
+    mode: "tui",
+    hasUI: true,
+    ui: {
+      async custom(
+        factory: (
+          tui: unknown,
+          theme: unknown,
+          keybindings: unknown,
+          done: (result: "Allow once" | "Deny" | undefined) => void,
+        ) => CapturedComponent,
+        opts: typeof options,
+      ) {
+        factoryCalls++;
+        options = opts;
+        return new Promise<"Allow once" | "Deny" | undefined>((resolve) => {
+          component = factory(tui, theme, keybindings, resolve);
+        });
+      },
+      async confirm() { fallbackCalls++; return true; },
+      async select() { fallbackCalls++; return "Allow once"; },
+    },
+  };
+  const command = commandOverride ?? Array.from({ length: commandCount }, (_, index) => "echo command-" + (index + 1)).join(" && ");
+  return {
+    ctx,
+    command,
+    component: () => component,
+    options: () => options,
+    factoryCalls: () => factoryCalls,
+    fallbackCalls: () => fallbackCalls,
+    setRows(rows: number) { tui.terminal.rows = rows; },
+  };
+}
+
+test("TUI uses a bounded custom component and can scroll to every command before one whole-call decision", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const approval = tuiApprovalContext(30);
+  const pending = h(bash(approval.command), approval.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(approval.factoryCalls(), 1);
+  assert.equal(approval.fallbackCalls(), 0, "TUI must not use select or confirm");
+  assert.equal(approval.options()?.overlay, true);
+  assert.ok(approval.options()?.overlayOptions?.maxHeight);
+  assert.deepEqual(approval.options()?.blocked, { kind: "permission", message: "Review bash command approval" });
+  const component = approval.component()!;
+  const initial = component.render(100).join("\n");
+  assert.ok(initial.includes("echo command-1 [approval required]"));
+  assert.ok(!initial.includes("echo command-30 [approval required]"), "the initial viewport is bounded");
+  assert.ok(component.render(100).length <= 12, "rendered output fits the terminal height");
+
+  for (let index = 0; index < 40; index++) component.handleInput!(String.fromCharCode(27) + "[B");
+  const scrolled = component.render(100).join("\n");
+  assert.ok(scrolled.includes("echo command-30 [approval required]"), "the last command is reviewable");
+  assert.ok(!scrolled.includes("echo command-1 [approval required]"), "scrolling moves the viewport");
+
+  component.handleInput!("\r");
+  assert.equal(await pending, undefined, "Enter on Allow once approves the unchanged original call");
+  assert.equal(approval.factoryCalls(), 1, "one custom screen controls the whole call");
+});
+
+test("TUI lists commands that did not themselves require approval", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const approval = tuiApprovalContext(3, "pwd && npm test && echo review");
+  const pending = h(bash(approval.command), approval.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const component = approval.component()!;
+  const reviewed: string[] = [];
+  for (let index = 0; index < 4; index++) {
+    reviewed.push(component.render(100).join("\n"));
+    component.handleInput!(String.fromCharCode(27) + "[B");
+  }
+  const rendered = reviewed.join("\n");
+  assert.ok(rendered.includes("pwd [read-only]"));
+  assert.ok(rendered.includes("npm test [approval required]"));
+  assert.ok(rendered.includes("echo review [approval required]"));
+  component.handleInput!(String.fromCharCode(27));
+  assert.deepEqual(await pending, { block: true, reason: "Denied" });
+});
+
+test("TUI keeps actions visible and rebounds when the terminal shrinks", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const approval = tuiApprovalContext(30);
+  const pending = h(bash(approval.command), approval.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const component = approval.component()!;
+  component.render(100);
+
+  approval.setRows(6);
+  const small = component.render(100);
+  assert.ok(small.length <= 3, "the same-width render is bounded after resize");
+  assert.ok(small.join("\n").includes("Allow once"));
+  assert.ok(small.join("\n").includes("Deny"));
+  assert.ok(small.join("\n").includes("echo command-"), "a command remains visible beside the actions");
+
+  component.handleInput!(String.fromCharCode(27));
+  assert.deepEqual(await pending, { block: true, reason: "Denied" });
+});
+
+test("TUI scrolling reveals wrapped portions of one long raw command", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  const approval = tuiApprovalContext(1, "x".repeat(120), 6);
+  const pending = h(bash(approval.command), approval.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const component = approval.component()!;
+
+  const initial = component.render(40);
+  assert.ok(initial.length <= 4);
+  assert.ok(initial.every((line) => visibleWidth(line) <= 40));
+  assert.ok(!initial.join("\n").includes("approval required"), "the wrapped outcome is initially below the viewport");
+  component.render(40);
+  for (let index = 0; index < 5; index++) component.handleInput!(String.fromCharCode(27) + "[B");
+  const bottom = component.render(40);
+  assert.ok(bottom.length <= 4);
+  assert.ok(bottom.every((line) => visibleWidth(line) <= 40));
+  assert.ok(bottom.join("\n").includes("approval required"), "the wrapped tail is reachable by scrolling");
+  component.handleInput!(String.fromCharCode(27));
+  assert.deepEqual(await pending, { block: true, reason: "Denied" });
+});
+
+test("TUI custom UI errors and unavailable custom UI fail closed", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  assert.deepEqual(
+    await h(bash("npm test"), { cwd: "/project", mode: "tui", hasUI: true, ui: {} }),
+    { block: true, reason: "Denied" },
+  );
+  assert.deepEqual(
+    await h(bash("npm test"), {
+      cwd: "/project",
+      mode: "tui",
+      hasUI: true,
+      ui: { custom: async () => { throw new Error("UI closed"); } },
+    }),
+    { block: true, reason: "Denied" },
+  );
+  assert.deepEqual(
+    await h(bash("npm test"), {
+      cwd: "/project",
+      mode: "rpc",
+      hasUI: true,
+      ui: { confirm: async () => { throw new Error("RPC closed"); } },
+    }),
+    { block: true, reason: "Denied" },
+  );
+});
+
+test("TUI cancellation and Deny fail closed without fallback approval", async (t) => {
+  const h = (await setup(t)).handlers.get("tool_call")!;
+  for (const denyWithAction of [false, true]) {
+    const approval = tuiApprovalContext();
+    const pending = h(bash(approval.command), approval.ctx);
+    await new Promise((resolve) => setImmediate(resolve));
+    const component = approval.component()!;
+    if (denyWithAction) {
+      component.handleInput!("\t");
+      component.handleInput!("\r");
+    } else {
+      component.handleInput!(String.fromCharCode(27));
+    }
+    assert.deepEqual(await pending, { block: true, reason: "Denied" });
+    assert.equal(approval.fallbackCalls(), 0);
+  }
 });
 
 test("only on and off modes exist and the footer exposes only those states", async (t) => {
