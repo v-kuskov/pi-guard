@@ -50,7 +50,12 @@ async function isReadOnlyCommand(raw: string, cwd: string): Promise<boolean> {
   if (args[0].value === "pwd") {
     return args.slice(1).every((arg) => arg.literal && arg.safeLiteral && /^-[LP]+$/.test(arg.value));
   }
-  if (args[0].value === "ls") return !!parseOptions(args.slice(1), LS_OPTIONS);
+  if (args[0].value === "ls") {
+    const parsed = parseOptions(args.slice(1), LS_OPTIONS, false, process.env.POSIXLY_CORRECT !== undefined);
+    // ls has no path-scoped auto-approval policy. Once POSIX getopt stops at
+    // an operand, later option-like words are paths too, so require review.
+    return !!parsed && (!parsed.stoppedAtOperand || parsed.paths.length === 0);
+  }
   if (args[0].value === "git") return isSafeGit(args.slice(1));
   if (args[0].value === "grep") return isSafeGrep(args.slice(1), cwd);
   if (args[0].value === "rg") return isSafeRg(args.slice(1), cwd);
@@ -126,6 +131,7 @@ interface ParsedOptions {
   paths: StaticWord[];
   values: Map<string, string | true>;
   separated: boolean;
+  stoppedAtOperand: boolean;
 }
 
 /** Exact long options and clustered short options; optional values must be attached. */
@@ -133,13 +139,20 @@ function parseOptions(
   args: StaticWord[],
   options: OptionTable,
   numericShortLimit = false,
+  stopAtFirstOperand = false,
 ): ParsedOptions | undefined {
-  const parsed: ParsedOptions = { operands: [], paths: [], values: new Map(), separated: false };
+  const parsed: ParsedOptions = {
+    operands: [],
+    paths: [],
+    values: new Map(),
+    separated: false,
+    stoppedAtOperand: false,
+  };
   for (let index = 0; index < args.length; index++) {
     const word = args[index];
     if (!word.safeLiteral) return undefined;
     const arg = word.value;
-    if (parsed.separated) {
+    if (parsed.separated || parsed.stoppedAtOperand) {
       parsed.paths.push(word);
       continue;
     }
@@ -149,6 +162,7 @@ function parseOptions(
     }
     if (!arg.startsWith("-") || arg === "-") {
       parsed.operands.push(word);
+      if (stopAtFirstOperand) parsed.stoppedAtOperand = true;
       continue;
     }
     if (arg.startsWith("--")) {
@@ -749,10 +763,14 @@ function isSafeGit(args: StaticWord[]): boolean {
 }
 
 async function isSafeGrep(args: StaticWord[], cwd: string): Promise<boolean> {
-  const parsed = parseOptions(args, GREP_OPTIONS, true);
+  // GNU getopt stops at the first operand whenever POSIXLY_CORRECT is present,
+  // including an empty value. Treat the remaining words as paths, not options.
+  const posixlyCorrect = process.env.POSIXLY_CORRECT !== undefined;
+  const parsed = parseOptions(args, GREP_OPTIONS, true, posixlyCorrect);
   if (!parsed || parsed.separated || parsed.operands.length < 1 || process.env.GREP_OPTIONS) return false;
   const patternOptions = ["-e", "--regexp"].filter((name) => parsed.values.has(name)).length;
-  const paths = patternOptions > 0 ? parsed.operands : parsed.operands.slice(1);
+  const operands = parsed.stoppedAtOperand ? [...parsed.operands, ...parsed.paths] : parsed.operands;
+  const paths = patternOptions > 0 ? operands : operands.slice(1);
   if (paths.some((path) => path.value === "-")) return false;
   const recursive = parsed.values.has("-r") || parsed.values.has("--recursive");
   const searchPaths = paths.length > 0 ? paths : recursive ? [{ value: ".", literal: true, safeLiteral: true }] : [];
