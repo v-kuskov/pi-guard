@@ -72,7 +72,7 @@ async function assertCommandOutcome(
   }
 }
 
-test("compound calls show configured, read-only, and approval outcomes with one decision", async (t) => {
+test("compound calls show only approval-requiring commands with one decision", async (t) => {
   const { api, cwd, agentDir } = await setup(t);
   await mkdir(agentDir, { recursive: true });
   await writeFile(join(agentDir, "guard.json"), JSON.stringify({
@@ -87,11 +87,9 @@ test("compound calls show configured, read-only, and approval outcomes with one 
 
   assert.equal(result, undefined);
   assert.equal(approval.calls.length, 1);
-  const lines = approval.calls[0].message.split("\n");
-  assert.deepEqual(lines.slice(-4), [
-    "pwd [allow-listed]",
-    "git diff [read-only]",
-    "npm test [allow-listed]",
+  assert.deepEqual(approval.calls[0].message.split("\n"), [
+    "This action is potentially dangerous:",
+    "",
     "echo review [approval required]",
   ]);
 

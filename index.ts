@@ -5,21 +5,11 @@ import { renderFooter, type FooterContext, type FooterData, type FooterTheme, ty
 import { loadGuardConfig, type LoadedGuardConfig } from "./src/session-config.ts";
 import { analyzeCommands, type CommandAnalysis } from "./src/command-analysis.ts";
 import { modifiesGuardConfig } from "./src/config-guard.ts";
-import {
-  ALLOW_ONCE,
-  APPROVAL_BLOCKED_MESSAGE,
-  approvalMessage,
-  createApprovalComponent,
-  type ApprovalComponent,
-  type ApprovalKeybindings,
-  type ApprovalTheme,
-  type ApprovalTui,
-} from "./src/approval-ui.ts";
+import { ALLOW_ONCE, DENY_CHOICE, approvalMessage } from "./src/approval-ui.ts";
 
 const DENIED_MESSAGE = "Denied";
-const DENY_CHOICE = "Deny";
 const DIALOG_CHOICES = [ALLOW_ONCE, DENY_CHOICE];
-const RPC_NON_SCROLLING_NOTICE = "RPC confirmation is non-scrolling; review the complete command list above.";
+const RPC_NON_SCROLLING_NOTICE = "RPC confirmation is non-scrolling; review all approval-required commands above.";
 
 /** A component pi's footer renders. */
 interface FooterComponent {
@@ -30,19 +20,6 @@ interface FooterComponent {
 
 /** The slice of pi's UI surface the guard uses. */
 interface Ui {
-  custom?: (
-    factory: (
-      tui: ApprovalTui,
-      theme: ApprovalTheme,
-      keybindings: ApprovalKeybindings,
-      done: (choice: "Allow once" | "Deny" | undefined) => void,
-    ) => ApprovalComponent,
-    options?: {
-      overlay?: boolean;
-      overlayOptions?: { width?: number | string; maxHeight?: number | string; margin?: number };
-      blocked?: { kind: "permission"; message: string };
-    },
-  ) => Promise<"Allow once" | "Deny" | undefined>;
   select?: (title: string, options: string[]) => Promise<string | undefined>;
   confirm?: (title: string, message: string) => Promise<boolean>;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
@@ -223,15 +200,8 @@ export default function guardExtension(pi: ExtensionAPI): void {
         return await ctx.ui.confirm("pi-guard", `${message}\n\n${RPC_NON_SCROLLING_NOTICE}`);
       }
       if (ctx.mode === "tui") {
-        if (!ctx.ui?.custom) return false;
-        const choice = await ctx.ui.custom(
-          (tui, theme, keybindings, done) => createApprovalComponent(analyses, tui, theme, keybindings, done),
-          {
-            overlay: true,
-            overlayOptions: { width: "90%", maxHeight: "90%", margin: 1 },
-            blocked: { kind: "permission", message: APPROVAL_BLOCKED_MESSAGE },
-          },
-        );
+        if (!ctx.ui?.select) return false;
+        const choice = await ctx.ui.select(message, DIALOG_CHOICES);
         return choice === ALLOW_ONCE;
       }
       if (ctx.ui?.select) {

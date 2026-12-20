@@ -37,7 +37,7 @@ A member of the explicit built-in command set whose accepted arguments require n
 _Avoid_: Safe command when implying a guarantee about every possible process side effect
 
 **Allow screen**:
-The human confirmation UI showing every split command and its policy outcome before the bash call can run.
+The human confirmation UI showing the commands that require approval before the bash call can run.
 _Avoid_: Danger dialog, classifier review
 
 **Working directory**:

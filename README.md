@@ -61,9 +61,9 @@ For each `bash` call, pi-guard:
 3. Refuses the entire original call with bare `Denied` if any command is
    denied. Otherwise, if every command is allowed or read-only, runs the
    original call unchanged.
-4. If any command requires approval, shows all split commands and their outcomes
-   and asks for one **Allow once** or **Deny** decision for the whole original
-   call. Approval never executes only a selected subset.
+4. If any command requires approval, shows only those approval-requiring
+   commands and asks for one **Allow once** or **Deny** decision for the whole
+   original call. Approval never executes only a selected subset.
 
 Recognized read-only forms cover `pwd`, `ls`, practical local Git
 `status`/`diff`/`log`/`show`/`branch`/`remote`/`rev-parse` inspection, and
@@ -143,16 +143,13 @@ is not persisted. The footer shows `Guard ON`, `Guard ALLOW`, `Guard DENY`, or
 
 ## Approval UI and fallbacks
 
-- **Interactive TUI:** a bounded custom component shows each raw command and its
-  allow-listed/read-only/approval-required outcome. Long or wrapped lists can be
-  scrolled; one Allow once/Deny action controls the unchanged whole call. The
-  action row remains available even in extremely short overlays. Enter confirms,
-  Tab/arrow keys change the action, and Esc denies. There is no automatic
-  timeout.
-- **RPC:** standard multiline confirmation with the complete list and an
-  explicit non-scrolling notice.
-- **Other UI contexts:** selector fallback, then confirmation fallback when
-  available.
+- **Interactive TUI:** pi's standard selector shows only the raw commands that
+  require approval. One Allow once/Deny action controls the unchanged whole
+  call. Use the normal selector keys to choose; cancellation denies. There is no
+  automatic timeout or separate approval panel.
+- **RPC:** standard multiline confirmation with all approval-requiring commands
+  and an explicit non-scrolling notice.
+- **Other UI contexts:** selector, then confirmation fallback when available.
 - **Print, JSON, missing UI, cancellation, denial, or UI errors:** refuse the
   approval-requiring call with bare `Denied`. Missing human approval never
   fails open.
