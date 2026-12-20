@@ -2,16 +2,19 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { GuardMode } from "./footer.ts";
 
 export interface GuardConfig {
   allow: string[];
   deny: string[];
+  mode?: GuardMode;
 }
 
 export interface LoadedGuardConfig extends GuardConfig {
   invalid: boolean;
 }
 
+const GUARD_MODES: readonly GuardMode[] = ["on", "off", "allow", "deny"];
 const EMPTY_CONFIG: GuardConfig = { allow: [], deny: [] };
 
 /** The only two configuration locations; a root-level guard.json is deliberately absent. */
@@ -33,7 +36,7 @@ function parseConfig(source: string): GuardConfig {
     throw new Error("guard configuration must be an object");
   }
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => key !== "allow" && key !== "deny")) {
+  if (Object.keys(record).some((key) => key !== "allow" && key !== "deny" && key !== "mode")) {
     throw new Error("guard configuration contains unknown fields");
   }
   if (record.allow !== undefined && !validPatterns(record.allow)) {
@@ -42,7 +45,10 @@ function parseConfig(source: string): GuardConfig {
   if (record.deny !== undefined && !validPatterns(record.deny)) {
     throw new Error("deny must be an array of non-empty strings");
   }
-  return { allow: record.allow ?? [], deny: record.deny ?? [] };
+  if (record.mode !== undefined && !GUARD_MODES.includes(record.mode as GuardMode)) {
+    throw new Error('mode must be one of "on", "off", "allow", or "deny"');
+  }
+  return { allow: record.allow ?? [], deny: record.deny ?? [], mode: record.mode as GuardMode | undefined };
 }
 
 async function readConfig(path: string): Promise<GuardConfig> {
@@ -64,10 +70,11 @@ export async function loadGuardConfig(cwd: string): Promise<LoadedGuardConfig> {
     return {
       allow: [...project.allow, ...user.allow],
       deny: [...project.deny, ...user.deny],
+      mode: project.mode ?? user.mode ?? "on",
       invalid: false,
     };
   } catch {
-    return { allow: [], deny: [], invalid: true };
+    return { allow: [], deny: [], mode: "on", invalid: true };
   }
 }
 

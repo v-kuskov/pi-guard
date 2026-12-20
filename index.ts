@@ -63,7 +63,7 @@ export default function guardExtension(pi: ExtensionAPI): void {
   /** Current guard mode. "allow"/"deny" decide only actions requiring approval. */
   let guardMode: GuardMode = "on";
   let sessionCwd = process.cwd();
-  let config: LoadedGuardConfig = { allow: [], deny: [], invalid: false };
+  let config: LoadedGuardConfig = { allow: [], deny: [], mode: "on", invalid: false };
 
   const api = pi as unknown as Api;
 
@@ -142,11 +142,10 @@ export default function guardExtension(pi: ExtensionAPI): void {
   });
 
   api.on("session_start", async (_event, ctx) => {
-    // Every session starts with the guard on: the mode lives only in the
-    // running session and must not leak into a forked, resumed, or reloaded
-    // one. This also makes the widget show the true starting mode.
-    setMode("on");
-    await reloadConfig(ctx);
+    // Configuration selects the initial mode for each new, resumed, or forked
+    // session. Later commands and config reloads do not change that snapshot.
+    const loaded = await reloadConfig(ctx);
+    setMode(loaded.invalid ? "on" : loaded.mode ?? "on");
     // Install the widget up front so the current mode is visible from the start.
     installFooter(ctx);
   });

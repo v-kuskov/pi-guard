@@ -94,7 +94,8 @@ every allow. Configuration is loaded at session start and only reloaded by
 `/guard:reload`, not automatically before each call.
 
 The schema is an object with optional `allow` and `deny` arrays of non-empty
-strings. Unknown fields, wrong types, empty patterns, malformed JSON, and read
+strings and an optional `mode` of `on`, `off`, `allow`, or `deny`. Unknown
+fields, wrong types, empty patterns, invalid modes, malformed JSON, and read
 failures invalidate an existing file. While either existing file is invalid or
 unreadable, all Bash is blocked until it is fixed and successfully reloaded.
 
@@ -137,9 +138,12 @@ protection, secret-read refusals, protected paths, or file-tool boundaries.
 Read-only and explicitly allow-listed commands still run without approval in
 both modes.
 
-Every new, resumed, or forked session starts **on**. Mode is session-local and
-is not persisted. The footer shows `Guard ON`, `Guard ALLOW`, `Guard DENY`, or
-`NO GUARD`. There is no auto mode. The user's own `!` commands are not guarded.
+Every new, resumed, or forked session starts in the configured `mode`, or **on**
+when it is omitted. A project `mode` takes precedence over a user `mode`. Mode
+changes from `/guard:on`, `/guard:off`, `/guard:allow`, and `/guard:deny` are
+session-local; `/guard:reload` updates patterns without changing the active mode.
+The footer shows `Guard ON`, `Guard ALLOW`, `Guard DENY`, or `NO GUARD`. There is
+no auto mode. The user's own `!` commands are not guarded.
 
 ## Approval UI and fallbacks
 

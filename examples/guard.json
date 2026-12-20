@@ -1,4 +1,5 @@
 {
+  "mode": "on",
   "allow": [
     "npm test",
     "npm run build",

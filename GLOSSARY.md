@@ -29,7 +29,7 @@ A full-command glob in guard configuration that refuses an individual command be
 _Avoid_: Block list when referring specifically to configured deny patterns
 
 **Guard configuration**:
-The allow and deny patterns supplied through .pi/guard.json and the user-level pi guard.json.
+The optional initial guard mode and allow and deny patterns supplied through .pi/guard.json and the user-level pi guard.json.
 _Avoid_: Classifier prompt, danger policy
 
 **Read-only command**:

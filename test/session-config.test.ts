@@ -151,12 +151,49 @@ test("missing and empty configuration are valid, while a root-level guard.json i
   assert.equal(empty.calls.length, 1);
 });
 
-test("unknown fields, wrong types, empty patterns, and malformed JSON block all bash", async (t) => {
+test("configured mode initializes each session and project mode overrides user mode", async (t) => {
+  const { api, project, agentDir } = await setup(t);
+  await writeProjectConfig(project, JSON.stringify({ mode: "deny" }));
+  await writeFile(join(agentDir, "guard.json"), JSON.stringify({ mode: "allow" }));
+  await startSession(api, project);
+  const h = api.handlers.get("tool_call")!;
+  const denied = approvalContext("allow");
+  assert.deepEqual(await h(bash("echo ordinary"), { cwd: project, ...denied.ctx }), { block: true, reason: "Denied" });
+  assert.equal(denied.calls.length, 0);
+
+  await api.commands.get("guard:allow")!("", { cwd: project, ui: { notify() {} } });
+  assert.equal(await h(bash("echo ordinary"), { cwd: project }), undefined);
+  await api.commands.get("guard:reload")!("", { cwd: project, ui: { notify() {} } });
+  assert.equal(await h(bash("echo still allowed"), { cwd: project }), undefined, "reload preserves the selected mode");
+
+  await startSession(api, project);
+  const restarted = approvalContext("allow");
+  assert.deepEqual(await h(bash("echo ordinary"), { cwd: project, ...restarted.ctx }), { block: true, reason: "Denied" });
+  assert.equal(restarted.calls.length, 0, "a new session reapplies the configured mode");
+});
+
+test("user mode applies without a project override and omitted mode defaults to on", async (t) => {
+  const { api, project, agentDir } = await setup(t);
+  await writeFile(join(agentDir, "guard.json"), JSON.stringify({ mode: "off" }));
+  await startSession(api, project);
+  const h = api.handlers.get("tool_call")!;
+  assert.equal(await h({ toolName: "read", input: { path: join(project, ".env") } }, { cwd: project }), undefined);
+
+  await writeFile(join(agentDir, "guard.json"), "{}");
+  await startSession(api, project);
+  const asked = approvalContext();
+  assert.equal(await h(bash("echo ordinary"), { cwd: project, ...asked.ctx }), undefined);
+  assert.equal(asked.calls.length, 1);
+});
+
+test("unknown fields, wrong types, empty patterns, invalid modes, and malformed JSON block all bash", async (t) => {
   const invalidSources = [
     JSON.stringify({ allow: ["echo ok"], unknown: true }),
     JSON.stringify({ allow: "echo ok" }),
     JSON.stringify({ deny: [42] }),
     JSON.stringify({ allow: [""] }),
+    JSON.stringify({ mode: "auto" }),
+    JSON.stringify({ mode: true }),
     JSON.stringify([]),
     "{not json",
   ];
