@@ -9,7 +9,7 @@ The policy layer that permits, refuses, or asks a human to approve a model-reque
 _Avoid_: Classifier, safety model
 
 **Guard mode**:
-Whether the guard is on or off for the current session. Off disables every guard check.
+The session policy for handling tool calls: on, off, allow, or deny. Off disables every guard check; allow and deny decide only actions that would otherwise require human approval.
 _Avoid_: Auto mode, autopilot
 
 **Command**:

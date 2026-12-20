@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import guardExtension from "../index.ts";
@@ -496,11 +496,12 @@ test("TUI cancellation and Deny fail closed without fallback approval", async (t
   }
 });
 
-test("only on and off modes exist and the footer exposes only those states", async (t) => {
+test("on, off, allow, and deny modes are exposed in the footer", async (t) => {
   const api = await setup(t);
   assert.equal(api.commands.has("guard:auto"), false);
-  assert.equal(api.commands.has("guard:on"), true);
-  assert.equal(api.commands.has("guard:off"), true);
+  for (const mode of ["on", "off", "allow", "deny"]) {
+    assert.equal(api.commands.has(`guard:${mode}`), true, mode);
+  }
 
   let component: { render(width: number): string[] } | undefined;
   let renders = 0;
@@ -523,22 +524,82 @@ test("only on and off modes exist and the footer exposes only those states", asy
   assert.match(component!.render(200)[1], /<success>Guard ON<\/success>/);
   await api.commands.get("guard:off")!("", { ui });
   assert.match(component!.render(200)[1], /<error>NO GUARD<\/error>/);
+  await api.commands.get("guard:allow")!("", { ui });
+  assert.match(component!.render(200)[1], /<warning>Guard ALLOW<\/warning>/);
+  await api.commands.get("guard:deny")!("", { ui });
+  assert.match(component!.render(200)[1], /<error>Guard DENY<\/error>/);
   await api.commands.get("guard:on")!("", { ui });
   assert.match(component!.render(200)[1], /<success>Guard ON<\/success>/);
-  assert.doesNotMatch(component!.render(200).join("\n"), /AUTO|warning/);
-  assert.equal(renders, 2);
+  assert.doesNotMatch(component!.render(200).join("\n"), /AUTO/);
+  assert.equal(renders, 4);
 });
 
 test("off bypasses bash and file checks and a new session starts on", async (t) => {
   const api = await setup(t);
   const h = api.handlers.get("tool_call")!;
   const commandContext = { ui: { notify() {} } };
+  await api.commands.get("guard:allow")!("", commandContext);
   await api.commands.get("guard:off")!("", commandContext);
   assert.equal(await h(bash("npm test"), { cwd: "/project" }), undefined);
   assert.equal(await h({ toolName: "read", input: { path: "/project/.env" } }, { cwd: "/project" }), undefined);
 
   await api.handlers.get("session_start")!({}, { ui: { notify() {} } });
   assert.deepEqual(await h(bash("npm test"), { cwd: "/project" }), { block: true, reason: "Denied" });
+});
+
+test("guard:allow approves only approval-required bash without overriding hard refusals", async (t) => {
+  const api = await setup(t);
+  const h = api.handlers.get("tool_call")!;
+  const { ctx, calls } = approvalContext("deny");
+  const root = await mkdtemp(join(tmpdir(), "guard-allow-cwd-"));
+  const cwd = join(root, "project");
+  await mkdir(join(cwd, ".pi"), { recursive: true });
+  await writeFile(join(cwd, ".pi", "guard.json"), JSON.stringify({ deny: ["echo forbidden"] }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 }));
+  const commandContext = { cwd, ui: { notify() {} } };
+
+  await api.commands.get("guard:reload")!("", commandContext);
+  await api.commands.get("guard:allow")!("", commandContext);
+
+  assert.equal(await h(bash("npm test"), { ...ctx, cwd }), undefined);
+  assert.equal(calls.length, 0, "allow mode must not open an approval UI");
+  assert.equal(await h(bash("pwd"), { ...ctx, cwd }), undefined);
+  assert.deepEqual(
+    await h({ toolName: "read", input: { path: join(cwd, ".env") } }, { ...ctx, cwd }),
+    { block: true, reason: "Denied" },
+    "allow mode must retain file-tool protections",
+  );
+  for (const command of ["echo x>.pi/guard.json", "echo forbidden"]) {
+    assert.deepEqual(
+      await h(bash(command), { ...ctx, cwd }),
+      { block: true, reason: "Denied" },
+      `allow mode must retain hard refusal: ${command}`,
+    );
+  }
+  await writeFile(join(cwd, ".pi", "guard.json"), "not json");
+  await api.commands.get("guard:reload")!("", commandContext);
+  assert.deepEqual(
+    await h(bash("pwd"), { ...ctx, cwd }),
+    { block: true, reason: "Denied" },
+    "allow mode must retain invalid-configuration blocking",
+  );
+});
+
+test("guard:deny refuses approval-required bash without a prompt and guard:on restores approval", async (t) => {
+  const api = await setup(t);
+  const h = api.handlers.get("tool_call")!;
+  const { ctx, calls } = approvalContext("allow");
+  const commandContext = { ui: { notify() {} } };
+
+  await api.commands.get("guard:deny")!("", commandContext);
+
+  assert.deepEqual(await h(bash("npm test"), ctx), { block: true, reason: "Denied" });
+  assert.equal(calls.length, 0, "deny mode must not open an approval UI");
+  assert.equal(await h(bash("pwd"), ctx), undefined, "read-only commands remain allowed");
+
+  await api.commands.get("guard:on")!("", commandContext);
+  assert.equal(await h(bash("npm test"), ctx), undefined);
+  assert.equal(calls.length, 1, "on mode asks a human again");
 });
 
 test("non-bash tools and non-bash shells pass through without approval", async (t) => {

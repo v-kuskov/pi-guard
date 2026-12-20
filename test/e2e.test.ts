@@ -235,7 +235,7 @@ function footerHarness() {
   return { api, ctx, component: () => component, renders: () => renders };
 }
 
-test("the footer widget shows only on/off on the context-size line", async () => {
+test("the footer widget shows every guard mode on the context-size line", async () => {
   const { api, ctx, component, renders } = footerHarness();
   await api.handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 
@@ -250,10 +250,14 @@ test("the footer widget shows only on/off on the context-size line", async () =>
   assert.match(offLine, /<error>NO GUARD<\/error>/);
   assert.match(offLine, /0\.8%\/128k.*<error>NO GUARD<\/error>/);
 
+  await api.commands.get("guard:allow")!("", { ui: ctx.ui });
+  assert.match(component()!.render(200)[1], /<warning>Guard ALLOW<\/warning>/);
+  await api.commands.get("guard:deny")!("", { ui: ctx.ui });
+  assert.match(component()!.render(200)[1], /<error>Guard DENY<\/error>/);
   await api.commands.get("guard:on")!("", { ui: ctx.ui });
   assert.match(component()!.render(200)[1], /<success>Guard ON<\/success>/);
-  assert.doesNotMatch(component()!.render(200).join("\n"), /AUTO|warning/);
-  assert.equal(renders(), 2, "every mode switch repaints the footer");
+  assert.doesNotMatch(component()!.render(200).join("\n"), /AUTO/);
+  assert.equal(renders(), 4, "every mode switch repaints the footer");
 });
 
 test("the footer keeps pi's stats, model name, and other statuses beside the badge", async () => {

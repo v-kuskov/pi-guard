@@ -83,7 +83,7 @@ interface Api {
 }
 
 export default function guardExtension(pi: ExtensionAPI): void {
-  /** Current guard mode. "on" asks a human; "off" checks nothing. */
+  /** Current guard mode. "allow"/"deny" decide only actions requiring approval. */
   let guardMode: GuardMode = "on";
   let sessionCwd = process.cwd();
   let config: LoadedGuardConfig = { allow: [], deny: [], invalid: false };
@@ -148,6 +148,8 @@ export default function guardExtension(pi: ExtensionAPI): void {
   };
   registerMode("on", "on", "Guard is now ON");
   registerMode("off", "off", "Guard is now OFF");
+  registerMode("allow", "allow", "Guard is now ALLOW");
+  registerMode("deny", "deny", "Guard is now DENY");
 
   api.registerCommand("guard:reload", {
     description: "Reload project and user guard configuration",
@@ -205,6 +207,8 @@ export default function guardExtension(pi: ExtensionAPI): void {
       return block();
     }
     if (analyses.every((analysis) => analysis.outcome !== "ask")) return undefined;
+    if (guardMode === "allow") return undefined;
+    if (guardMode === "deny") return block();
 
     const approved = await askHuman(ctx, analyses);
     return approved ? undefined : block();

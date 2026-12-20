@@ -12,7 +12,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
  * active UI theme (success/error from the pi color palette).
  */
 
-export type GuardMode = "on" | "off";
+export type GuardMode = "on" | "off" | "allow" | "deny";
 
 /** The part of pi's Theme the footer uses. */
 export interface FooterTheme {
@@ -125,6 +125,10 @@ export function guardBadge(mode: GuardMode, theme: FooterTheme): string {
       return theme.fg("error", "NO GUARD");
     case "on":
       return theme.fg("success", "Guard ON");
+    case "allow":
+      return theme.fg("warning", "Guard ALLOW");
+    case "deny":
+      return theme.fg("error", "Guard DENY");
   }
 }
 

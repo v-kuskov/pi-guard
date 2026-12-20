@@ -122,13 +122,24 @@ best-effort, not a sandbox.
 
 ## Modes
 
-- `/guard:on` — default; apply all Bash and file checks.
+- `/guard:on` — default; apply all Bash and file checks and ask a human when
+  Bash approval is required.
+- `/guard:allow` — apply all checks, but automatically allow Bash calls that
+  would otherwise require human approval.
+- `/guard:deny` — apply all checks, but automatically deny Bash calls that
+  would otherwise require human approval.
 - `/guard:off` — bypass all Bash and file checks.
 - `/guard:reload` — reload project and user configuration.
 
+The `allow` and `deny` modes affect only the human-approval step. They do not
+override configured denials, invalid-configuration blocking, guard-config
+protection, secret-read refusals, protected paths, or file-tool boundaries.
+Read-only and explicitly allow-listed commands still run without approval in
+both modes.
+
 Every new, resumed, or forked session starts **on**. Mode is session-local and
-is not persisted. The footer shows only `Guard ON` or `NO GUARD`. There is no
-auto mode. The user's own `!` commands are not guarded.
+is not persisted. The footer shows `Guard ON`, `Guard ALLOW`, `Guard DENY`, or
+`NO GUARD`. There is no auto mode. The user's own `!` commands are not guarded.
 
 ## Approval UI and fallbacks
 
